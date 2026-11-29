@@ -48,7 +48,10 @@ func (r *proxyServiceRunner) Run(ctx context.Context, binary, dir string, args [
 	}
 	for i, server := range r.servers {
 		if "api_replicas/"+server.Name == parts[2] {
-			r.servers[i].Status = map[string]string{"ready": "UP", "drain": "DRAIN"}[parts[4]]
+			// Administrative ready does not override health or DNS maintenance.
+			if parts[4] != "ready" || !strings.HasPrefix(server.Status, "MAINT") && !strings.HasPrefix(server.Status, "DOWN") {
+				r.servers[i].Status = map[string]string{"ready": "UP", "drain": "DRAIN"}[parts[4]]
+			}
 			return process.Result{Output: []byte("\n")}, nil
 		}
 	}
@@ -231,5 +234,124 @@ func TestHAProxyDiscoveryNetworkIsPromotedAfterDependencyNetworks(t *testing.T) 
 	}
 	if !slices.Equal(connections, []string{dependencyID, plan.Proxy.NetworkID, dependencyID, plan.Proxy.NetworkID}) {
 		t.Fatal("HAProxy could admit a replica before dependency networks were restored", connections)
+	}
+}
+
+func TestHAProxyRetirementReleasesRecycledAndUnresolvedSlots(t *testing.T) {
+	for _, restore := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restore=%v", restore), func(t *testing.T) {
+			d, p, r := proxyServiceFixture(t)
+			plan := prepareProxyCandidates(t, d, &p, r)
+			r.servers = append(r.servers, proxyServer{Name: "api3", Address: "10.0.0.12:3000", Status: "UP"}, proxyServer{Name: "api4", Address: "10.0.0.13:3000", Status: "UP"})
+			if err := d.SwitchServiceProxy(context.Background(), p, plan, restore); err != nil {
+				t.Fatal(err)
+			}
+			if len(plan.Proxy.DrainedServers) != 2 {
+				t.Fatal("missing drain journal", plan.Proxy)
+			}
+			// Restart recovery must retain slot ownership, including unresolved slots.
+			saved, _ := json.Marshal(plan)
+			if err := json.Unmarshal(saved, &plan); err != nil {
+				t.Fatal(err)
+			}
+			r.commands = nil
+			if err := d.RetiredServiceProxy(context.Background(), p, plan, restore); err == nil {
+				t.Fatal("released slots while retired containers were running")
+			}
+			if len(r.commands) != 0 {
+				t.Fatal("mutated proxy before retirement", r.commands)
+			}
+			keep, retire := plan.Instance, *plan.Previous
+			drained, active := 0, 2
+			if restore {
+				keep, retire = retire, keep
+				drained, active = 2, 0
+			}
+			if err := d.StopServiceInstance(context.Background(), p, retire); err != nil {
+				t.Fatal(err)
+			}
+			// Docker DNS recycles a drained slot for a kept address after retirement.
+			// It also hides another forced drain beneath resolution maintenance.
+			r.servers[drained].Address = r.servers[active].Address
+			r.servers[active].Status = "MAINT (resolution)"
+			r.servers[drained+1].Status = "MAINT (resolution)"
+			r.commands = nil
+			if err := d.RetiredServiceProxy(context.Background(), p, plan, restore); err != nil {
+				t.Fatal(err)
+			}
+			ready, err := d.proxyInstanceAddresses(context.Background(), p, plan, keep)
+			if err != nil || !proxyGroupReady(r.servers, ready) {
+				t.Fatal("recycled slot still excludes a healthy replacement", r.servers, err)
+			}
+			for name := range plan.Proxy.DrainedServers {
+				if !slices.Contains(r.commands, "set server api_replicas/"+name+" state ready") {
+					t.Fatal("left a drained slot for future DNS reuse", name, r.commands)
+				}
+			}
+			if err := d.RetiredServiceProxy(context.Background(), p, plan, restore); err != nil {
+				t.Fatal("cleanup is not idempotent", err)
+			}
+		})
+	}
+}
+
+func TestHAProxyRetirementDoesNotReadmitStaleHealthyAddresses(t *testing.T) {
+	d, p, r := proxyServiceFixture(t)
+	plan := prepareProxyCandidates(t, d, &p, r)
+	r.servers = append(r.servers, proxyServer{Name: "api3", Address: "10.0.0.12:3000", Status: "UP"}, proxyServer{Name: "api4", Address: "10.0.0.13:3000", Status: "UP"})
+	if err := d.SwitchServiceProxy(context.Background(), p, plan, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.StopServiceInstance(context.Background(), p, *plan.Previous); err != nil {
+		t.Fatal(err)
+	}
+	r.commands = nil
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err := d.RetiredServiceProxy(ctx, p, plan, false); err == nil {
+		t.Fatal("accepted stale health on a stopped address")
+	}
+	for _, command := range r.commands {
+		if command != "show stat" {
+			t.Fatal("re-admitted a stopped address before DNS/health converged", command)
+		}
+	}
+}
+
+func TestHAProxyRetirementRejectsChangedProxyOrBackend(t *testing.T) {
+	for _, scenario := range []string{"proxy-identity", "foreign-address", "manual-maintenance", "missing-slot", "control-failed"} {
+		t.Run(scenario, func(t *testing.T) {
+			d, p, r := proxyServiceFixture(t)
+			plan := prepareProxyCandidates(t, d, &p, r)
+			r.servers = append(r.servers, proxyServer{Name: "api3", Address: "10.0.0.12:3000", Status: "UP"}, proxyServer{Name: "api4", Address: "10.0.0.13:3000", Status: "UP"})
+			if err := d.SwitchServiceProxy(context.Background(), p, plan, false); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.StopServiceInstance(context.Background(), p, *plan.Previous); err != nil {
+				t.Fatal(err)
+			}
+			r.servers[0].Status, r.servers[1].Status = "MAINT (resolution)", "MAINT (resolution)"
+			switch scenario {
+			case "proxy-identity":
+				r.groups["loadbalancer"][0].ID = strings.Repeat("f", 64)
+			case "foreign-address":
+				r.servers[1].Address, r.servers[1].Status = "10.0.0.90:3000", "DRAIN"
+			case "manual-maintenance":
+				r.servers[0].Status = "MAINT"
+			case "missing-slot":
+				r.servers = r.servers[1:]
+			case "control-failed":
+				r.controlFailed = true
+			}
+			r.commands = nil
+			if err := d.RetiredServiceProxy(context.Background(), p, plan, false); err == nil {
+				t.Fatal("unverified cleanup accepted")
+			}
+			for _, command := range r.commands {
+				if command != "show stat" {
+					t.Fatal("changed an unverified proxy slot", command)
+				}
+			}
+		})
 	}
 }

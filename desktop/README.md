@@ -4,14 +4,14 @@ A Tauri 2 desktop control room with a Rust API client and a bundled React interf
 
 ## Run on this Mac
 
-The desktop source version is **0.1.11**, targeting VPS service **0.7.38**. It refreshes image availability on focus, Services refresh, after project operations and every minute while visible, keeping current image notices consistent with the running containers. The compact service browser and replica-aware service updates remain available. Rebuild the Ubuntu bundle before packaging this version using the commands below.
+The desktop source version is **0.1.14**, bundling VPS service **0.7.41**. Install the bundled server through **Server details → Updates** to fix controlled restarts blocked by an environment mismatch. After installing the server update, click **Recover** on the affected deployment before retrying the service update.
 
 Use **Services → Pull & update → Seamless updates** for a stateless frontend or API with a Compose healthcheck. Dockyard keeps its replica count, checks all replacements and switches traffic before retiring the old group. Other services keep running. An internal API without a direct domain needs the opt-in [HAProxy integration](../docs/HAPROXY_UPDATES.md). Server updates are installed separately through **Server details → Updates** and leave application containers running.
 
-The local Apple Silicon app is **0.1.12**, in `releases/dockyard-0.1.12/Dockyard.app`. Its bundled VPS service is **0.7.39**; install it through **Server details → Updates** to enable project-scoped recovery and recovery of verified failed worker updates. Configuration includes optional per-service healthchecks, and rejected deployments no longer leave an unconfirmed write behind. Service rows show each live container's name and ID, with copy actions. From the repository root:
+The local Apple Silicon app is **0.1.14**, in `releases/dockyard-0.1.14/Dockyard.app`. From the repository root:
 
 ```sh
-open desktop/releases/dockyard-0.1.12/Dockyard.app
+open desktop/releases/dockyard-0.1.14/Dockyard.app
 ```
 
 Quit any previously opened Dockyard instance first so the single-instance guard does not bring an older build to the foreground. This local artifact uses an ad-hoc signature; it is not notarized for distribution.

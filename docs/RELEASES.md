@@ -28,6 +28,21 @@ sudo install -o root -g root -m 0755 dockyardctl-linux-amd64 /usr/local/bin/dock
 
 Then follow [installation and credentials](INSTALL.md). The daemon requires Linux/root, Docker Compose, Caddy and private policy/credentials before it can start. The downloaded operator client runs as a regular user with its authorized credentials.
 
+## 0.7.41 · Desktop 0.1.14 — unreleased
+
+- Keep the active service's Compose manifest and saved environment together when a controlled restart installs a new image. This prevents `ENVIRONMENT_IDENTITY_UNKNOWN` after a previous individual environment update.
+- Recover a blocked update that failed before its replacement started by verifying the previous containers and routes. The failed update stays in history, and the project can deploy again without restarting the service during recovery.
+
+Desktop **0.1.14** bundles VPS service **0.7.41**. Install the server build through **Server details → Updates**, then click **Recover** on the affected deployment before retrying the service update.
+
+## 0.7.40 · Desktop 0.1.13 — unreleased
+
+- Release HAProxy server-template slots after retiring old service containers, including slots hidden beneath DNS resolution maintenance. Previously, Docker DNS could reuse a slot still forced into `DRAIN` for a healthy replacement, causing a delayed 503 after an otherwise successful rollout.
+- Persist the exact drained slots before retirement so interruption recovery and rollback can complete cleanup. Re-enable slots only after verifying the retired group is stopped, wait for stale health/DNS to converge, and verify every kept replica is serving before reporting success.
+- Cover recycled and unresolved slots, rollback, stop/control failures and interrupted retirement. Real HAProxy tests reproduce drain surviving an address change and exercise one- and two-replica rollouts while sending traffic.
+
+Desktop **0.1.13** bundles VPS service **0.7.40**. Install it through **Server details → Updates** to apply the fix. Installing the Dockyard daemon leaves application containers running. Existing runtime drain flags require separate verified recovery; a daemon upgrade alone does not change HAProxy state. This entry describes local source changes until a release is published.
+
 ## 0.7.39 · Desktop 0.1.12 — unreleased
 
 - Scope recovery locks to the affected project. Other projects can accept and execute operations; recovery evidence and checks remain intact across restart.

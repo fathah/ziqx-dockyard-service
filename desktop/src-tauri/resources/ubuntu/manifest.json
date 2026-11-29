@@ -1,6 +1,6 @@
 {
   "source_commit": "local",
-  "version": "0.7.39",
-  "dockyard_sha256": "e7beae9f720cdc7a90e6198525ff3c7d60ea0cec327158f191c1acc0ea2077f5",
-  "dockyardctl_sha256": "3d823ce7d7a7b24a7a7cb1d193277bea099fb0f500bdb918bd0a06a405dda862"
+  "version": "0.7.41",
+  "dockyard_sha256": "58264acadbe147271097ea97f2a939d2741bdfb4f78d004f5ae2cad7d6d47a25",
+  "dockyardctl_sha256": "896d6546ac1aa92083a513a4ed8e9d7cddae80a5b265541137376ec5bf3c78c1"
 }

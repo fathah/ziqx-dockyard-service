@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -101,18 +102,33 @@ backend api_replicas
 	if err != nil || len(servers) != 2 || servers[0].Status != "DRAIN" || servers[1].Status != "UP" || servers[0].Sessions != 0 {
 		t.Fatal("real HAProxy stats differ from rollout assumptions", servers, err)
 	}
+	// A DNS update changes an address on a template slot, not its admin state.
+	// Prove that a healthy replacement assigned to a drained slot stays drained.
+	if response := control("set server api_replicas/api1 addr 127.0.0.1 port 8082"); !strings.Contains(response, "changed") {
+		t.Fatal("could not recycle slot", response)
+	}
+	servers, err = parseProxyStats(control("show stat"), "api_replicas")
+	if err != nil || servers[0].Address != "127.0.0.1:8082" || servers[0].Status != "DRAIN" {
+		t.Fatal("slot reuse did not preserve drain as expected", servers, err)
+	}
 	if response := control("set server api_replicas/api1 state ready"); strings.TrimSpace(response) != "" {
 		t.Fatal("HAProxy rejected rollback", response)
 	}
 	servers, err = parseProxyStats(control("show stat"), "api_replicas")
-	if err != nil || !proxyGroupReady(servers, addresses) {
-		t.Fatal("real HAProxy did not restore both servers", servers, err)
+	if err != nil || !proxyGroupReady(servers, map[string]bool{"127.0.0.1:8082": true}) || servers[0].Status != "UP" {
+		t.Fatal("real HAProxy did not restore the recycled server", servers, err)
 	}
 }
 
 // Exercises Compose replicas, isolated candidate aliases, Docker DNS discovery,
 // actual per-replica health, and HAProxy retirement together without host ports.
 func TestHAProxyReplicatedBackendRolloutRoundTrip(t *testing.T) {
+	for _, replicas := range []int{1, 2} {
+		t.Run(fmt.Sprintf("replicas=%d", replicas), func(t *testing.T) { testHAProxyBackendRollout(t, replicas) })
+	}
+}
+
+func testHAProxyBackendRollout(t *testing.T, replicas int) {
 	if os.Getenv("DOCKYARD_HAPROXY_TEST") != "1" {
 		t.Skip("set DOCKYARD_HAPROXY_TEST=1 with cached haproxy:3.2.23-alpine")
 	}
@@ -160,7 +176,7 @@ backend api_replicas
   api:
     image: haproxy:3.2.23-alpine
     configs: [{source: app, target: /usr/local/etc/haproxy/haproxy.cfg}]
-    deploy: {replicas: 2}
+    deploy: {replicas: %d}
     labels:
       io.ziqx.dockyard.haproxy.service: loadbalancer
       io.ziqx.dockyard.haproxy.backend: api_replicas
@@ -181,7 +197,7 @@ backend api_replicas
 configs:
   app: {file: %q}
   proxy: {file: %q}
-`, appConfig, proxyConfig)
+`, replicas, appConfig, proxyConfig)
 	release, err := d.PrepareNative(ctx, p, source, "")
 	if err != nil {
 		t.Fatal("prepare", err)
@@ -272,9 +288,32 @@ configs:
 	if err := d.StopServiceInstance(ctx, p, *plan.Previous); err != nil {
 		t.Fatal("retire", err)
 	}
+	if err := d.RetiredServiceProxy(ctx, p, plan, false); err != nil {
+		t.Fatal("release retired slots", err)
+	}
+	// Include slots whose forced drain is hidden beneath resolution maintenance.
+	raw, err := d.proxyCommand(ctx, p, plan.Proxy, "show servers state")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := strings.Split(strings.TrimSpace(raw), "\n")
+	columns := map[string]int{}
+	for i, name := range strings.Fields(strings.TrimPrefix(rows[1], "#")) {
+		columns[name] = i
+	}
+	for _, row := range rows[2:] {
+		fields := strings.Fields(row)
+		if fields[columns["be_name"]] != plan.Proxy.Backend {
+			continue
+		}
+		admin, err := strconv.Atoi(fields[columns["srv_admin_state"]])
+		if err != nil || admin&0x08 != 0 {
+			t.Fatal("forced drain survived retirement", row, err)
+		}
+	}
 	p.ServiceInstances = map[string]model.ServiceInstance{"api": plan.Instance}
 	services, err := d.ServiceRuntime(ctx, p)
-	if err != nil || len(services["api"].Containers) != 2 || len(services["loadbalancer"].Containers) != 1 || services["loadbalancer"].Containers[0].ID != plan.Proxy.Instance.ContainerID {
+	if err != nil || len(services["api"].Containers) != replicas || len(services["loadbalancer"].Containers) != 1 || services["loadbalancer"].Containers[0].ID != plan.Proxy.Instance.ContainerID {
 		b, _ := json.Marshal(services)
 		t.Fatal("replicas or load balancer were replaced incorrectly", string(b), err)
 	}

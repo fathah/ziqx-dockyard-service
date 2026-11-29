@@ -288,6 +288,10 @@ func (d Docker) SwitchServiceProxy(ctx context.Context, p model.Project, plan mo
 		if proxyGroupReady(servers, ready) {
 			for _, server := range servers {
 				if old[server.Address] {
+					if plan.Proxy.DrainedServers == nil {
+						plan.Proxy.DrainedServers = map[string]string{}
+					}
+					plan.Proxy.DrainedServers[server.Name] = server.Address
 					if err := d.setProxyState(ctx, p, plan.Proxy, server.Name, "drain"); err != nil {
 						return err
 					}
@@ -344,4 +348,89 @@ func (d Docker) DrainedServiceProxy(ctx context.Context, p model.Project, plan m
 		return model.Uncertain("SERVICE_PROXY_DRAIN_REQUIRED")
 	}
 	return nil
+}
+
+// RetiredServiceProxy releases only slots drained by this update, after proving
+// that the retired containers are stopped. Administrative DRAIN belongs to the
+// server-template slot, not its IP: DNS can recycle a drained slot for the kept
+// group even after a deployment has succeeded. Clear it even when hidden by DNS
+// maintenance, then verify every kept address is serving before finishing.
+func (d Docker) RetiredServiceProxy(ctx context.Context, p model.Project, plan model.ServiceUpdate, restore bool) error {
+	if plan.Proxy == nil || plan.Previous == nil {
+		return model.Fail("SERVICE_UPDATE_INVALID")
+	}
+	keep, retire := plan.Instance, *plan.Previous
+	if restore {
+		keep, retire = retire, keep
+	}
+	ready, err := d.proxyInstanceAddresses(ctx, p, plan, keep)
+	if err != nil {
+		return err
+	}
+	running, err := d.proxyRetiringAddresses(ctx, p, plan, retire)
+	if err != nil {
+		return err
+	}
+	if len(running) != 0 {
+		return model.Uncertain("SERVICE_PROXY_DRAIN_REQUIRED")
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(d.Config.HealthSeconds)*time.Second)
+	defer cancel()
+	released := map[string]bool{}
+	for {
+		servers, err := d.proxyStats(ctx, p, plan.Proxy)
+		if err != nil {
+			return err
+		}
+		found := map[string]bool{}
+		for _, server := range servers {
+			if server.Status == "UP" && !ready[server.Address] {
+				// DNS may still advertise a stopped old address while health converges.
+				if plan.Proxy.DrainedServers[server.Name] != server.Address {
+					return model.Uncertain("SERVICE_PROXY_BACKEND_CHANGED")
+				}
+			}
+			if retiredAddress, tracked := plan.Proxy.DrainedServers[server.Name]; tracked {
+				found[server.Name] = true
+				if !released[server.Name] {
+					resolution := server.Status == "MAINT (resolution)"
+					if server.Address != retiredAddress && !ready[server.Address] && !resolution {
+						return model.Uncertain("SERVICE_PROXY_BACKEND_CHANGED")
+					}
+					if strings.HasPrefix(server.Status, "MAINT") && !resolution {
+						return model.Uncertain("SERVICE_PROXY_BACKEND_CHANGED")
+					}
+				}
+			}
+		}
+		if len(found) != len(plan.Proxy.DrainedServers) {
+			return model.Uncertain("SERVICE_PROXY_BACKEND_CHANGED")
+		}
+		changed := false
+		for _, server := range servers {
+			_, tracked := plan.Proxy.DrainedServers[server.Name]
+			if !tracked || released[server.Name] {
+				continue
+			}
+			resolution := server.Status == "MAINT (resolution)"
+			// Do not re-admit a stopped address while its last health result is UP.
+			// Ready never bypasses a failed check or DNS resolution maintenance.
+			if !ready[server.Address] && !resolution && !strings.HasPrefix(server.Status, "DOWN") {
+				continue
+			}
+			if err := d.setProxyState(ctx, p, plan.Proxy, server.Name, "ready"); err != nil {
+				return err
+			}
+			released[server.Name], changed = true, true
+		}
+		// Always read fresh stats after changes rather than accepting stale health.
+		if !changed && len(released) == len(plan.Proxy.DrainedServers) && proxyGroupReady(servers, ready) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return model.Uncertain("SERVICE_PROXY_NOT_READY")
+		case <-time.After(time.Second):
+		}
+	}
 }

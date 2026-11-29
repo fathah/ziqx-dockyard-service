@@ -19,6 +19,13 @@ mockIPC((command, payload: any) => {
       )
         throw new Error("Wrong service target");
       if (
+        new URLSearchParams(location.search).has("replicas") &&
+        payload.service
+      )
+        throw new Error(
+          "More than one running container matches this service. Open a VPS root terminal to select a replica.",
+        );
+      if (
         new URLSearchParams(location.search).has("missing") &&
         payload.service
       )

@@ -1166,6 +1166,11 @@ print('ready')
     #[test]
     fn packaged_update_manifest_has_valid_version_and_checksums() {
         let m = manifest().expect("release manifest must parse");
+        assert_eq!(
+            m.version,
+            include_str!("../../../VERSION").trim(),
+            "Rebuild the Ubuntu server bundle before packaging Dockyard Desktop"
+        );
         assert!(version_parts(&m.version).is_some() || m.version == "unversioned");
         assert!(valid_hex(&m.source_commit, 40) || m.source_commit == "local");
         assert!(valid_hash(&m.dockyard_sha256));

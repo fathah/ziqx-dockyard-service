@@ -492,7 +492,6 @@ func (d Docker) PullServiceUpdate(ctx context.Context, p model.Project, plan *mo
 	r, _ := p.Current()
 	if plan.SourceRelease != nil {
 		r = *plan.SourceRelease
-		plan.Instance.Release = r
 	}
 	_, b, err := nativeRelease(d.Config, p, r)
 	if err != nil {
@@ -533,11 +532,15 @@ func (d Docker) PullServiceUpdate(ctx context.Context, p model.Project, plan *mo
 	if plan.Mode == "seamless" && len(images[0].Config.Volumes) > 0 {
 		return false, model.Fail("SERVICE_IMAGE_HAS_STORAGE")
 	}
-	if plan.Mode == "restart" && plan.Previous.Name != plan.Service && plan.SourceRelease == nil {
-		_, b, err = nativeRelease(d.Config, p, plan.Previous.Release)
+	if plan.Mode == "restart" && plan.SourceRelease == nil {
+		// Pull the configured tag, but recreate the active instance from its
+		// own manifest and environment snapshot, including same-name overrides.
+		r = plan.Previous.Release
+		_, b, err = nativeRelease(d.Config, p, r)
 		if err != nil {
 			return false, err
 		}
+		doc = nil
 		json.Unmarshal(b, &doc)
 		svc = object(object(doc["services"])[plan.Previous.Name])
 		for key, raw := range object(doc["networks"]) {
@@ -608,6 +611,7 @@ func (d Docker) PullServiceUpdate(ctx context.Context, p model.Project, plan *mo
 	if err = secure.Atomic(composeRevisionPath(d.Config, p, revision), b, 0600); err != nil {
 		return false, err
 	}
+	plan.Instance.Release = r
 	plan.Instance.Release.Compose = revision
 	plan.Instance.Release.Image = images[0].ID
 	return true, nil

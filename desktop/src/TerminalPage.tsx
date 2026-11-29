@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Terminal as XTerminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
-import { Fingerprint, Terminal, Unplug, Box } from "lucide-react";
+import { Fingerprint, Terminal, Unplug, Box, X } from "lucide-react";
 import "@xterm/xterm/css/xterm.css";
 import Help from "./Help";
 
@@ -69,9 +69,16 @@ export default function TerminalPage({
     started.current = false;
     if (term.current) term.current.options.disableStdin = true;
     setActive(false);
+    setBusy(false);
     setConnection(null);
     setMessage("Disconnected");
     if (old) await invoke("terminal_close", { id: old }).catch(() => {});
+  };
+  const closeServiceTerminal = () => {
+    void disconnect();
+    setServiceTarget(null);
+    setError("");
+    term.current?.reset();
   };
   useEffect(() => {
     const terminal = new XTerminal({
@@ -286,23 +293,34 @@ export default function TerminalPage({
               className={`terminal-target ${!serviceTarget ? "selected" : ""}`}
               aria-pressed={!serviceTarget}
               disabled={busy || !!connection}
-              onClick={() => setServiceTarget(null)}
+              onClick={closeServiceTerminal}
               title="Full server access"
             >
               <Terminal size={18} />
               <strong>VPS root</strong>
             </Button>
             {serviceTarget && (
-              <Button
-                type="button"
-                className="terminal-target selected"
-                aria-pressed={true}
-                disabled={busy || !!connection}
-                title="Configured container user"
-              >
-                <Box size={18} />
-                <strong>{serviceTarget.service}</strong>
-              </Button>
+              <div className="terminal-service-target">
+                <Button
+                  type="button"
+                  className="terminal-target selected"
+                  aria-pressed={true}
+                  disabled={busy || !!connection}
+                  title="Configured container user"
+                >
+                  <Box size={18} />
+                  <strong>{serviceTarget.service}</strong>
+                </Button>
+                <Button
+                  type="button"
+                  className="icon-button terminal-close"
+                  aria-label={`Close ${serviceTarget.service} terminal`}
+                  title="Close service terminal and return to VPS root"
+                  onClick={closeServiceTerminal}
+                >
+                  <X size={16} />
+                </Button>
+              </div>
             )}
             {connection?.container && (
               <code title={connection.container.id}>

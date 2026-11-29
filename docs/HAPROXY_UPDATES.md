@@ -2,7 +2,7 @@
 
 The API service can keep `deploy.replicas: 2` and have no published ports. HAProxy remains the public entry point; Dockyard starts two replacement API replicas, checks each, waits for HAProxy to discover and accept both, drains the previous API backends, and stops them only after their active request count reaches zero. Databases, workers, migrations, the load balancer and Caddy keep running during subsequent API image updates.
 
-This requires VPS service **0.7.37+** and desktop **0.1.9+**. Older installed servers display **Individual updates currently support one container per service**. Install the matching Dockyard server through **Server details → Updates** and refresh Services. That server update leaves application containers running. A saved configuration draft alone does not change the deployed update eligibility.
+Use VPS service **0.7.40+** for safe retirement of DNS-discovered server-template slots. The original integration requires VPS service **0.7.37+** and desktop **0.1.9+**. Older installed servers display **Individual updates currently support one container per service**. Install the matching Dockyard server through **Server details → Updates** and refresh Services. That server update leaves application containers running. A saved configuration draft alone does not change the deployed update eligibility.
 
 ## One-time Tanseek configuration
 
@@ -76,5 +76,9 @@ Preview reads HAProxy state and validates the owned container, backend, network 
 If a candidate fails before receiving service aliases, the old replicas remain running. Once DNS can expose candidates, an uncertain operation retains both groups and requires recovery. Recovery checks actual proxy state because the public Caddy route is identical before and after an internal backend update. Healthy candidates can complete the switch; otherwise verified healthy old replicas are restored before candidate cleanup. A proxy identity or network change blocks recovery rather than controlling an unreviewed proxy.
 
 After the configured drain interval, active requests on an old backend prevent retirement. Let those requests finish, then retry the normal local reconciliation procedure. A timer expiring alone never authorizes stopping a backend with active sessions.
+
+After old containers are confirmed stopped, Dockyard 0.7.40+ clears administrative drain on the exact slots it drained, including slots now hidden under `MAINT (resolution)`, and verifies every kept replica is `UP`. This cleanup is journaled and repeated during recovery and rollback. It does not force failed health checks up. A stale address with a passing health result is not re-enabled until DNS or health converges; cleanup failure keeps the job in recovery rather than reporting success.
+
+HAProxy drain is attached to the server-template **slot**, not the retiring container's IP. Docker DNS can later recycle a drained slot for a healthy replacement. Leaving retired slots drained can therefore cause a delayed 503 even though the replacement's Docker healthcheck passes. Versions 0.7.37–0.7.39 lack post-retirement slot cleanup. Upgrading the Dockyard daemon prevents new rollouts from leaving those slots drained; it does not automatically clear pre-existing runtime flags.
 
 HAProxy's [DNS resolution guide](https://www.haproxy.com/documentation/haproxy-configuration-tutorials/proxying-essentials/dns-resolution/) documents discovery; its [Runtime API](https://www.haproxy.com/documentation/haproxy-runtime-api/reference/set-server/) documents ready/drain state.

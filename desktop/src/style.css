@@ -3351,6 +3351,15 @@ body:has(.modal) {
   font-size: 12px;
   color: #63766c;
 }
+.terminal-service-target {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.terminal-close {
+  width: 28px;
+  height: 28px;
+}
 .terminal-target {
   height: 32px;
   padding: 6px 10px;

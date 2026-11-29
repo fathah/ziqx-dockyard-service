@@ -228,6 +228,58 @@ func TestRestartRecoveryRepairsRouteFromVerifiedDockerAssignment(t *testing.T) {
 	}
 }
 
+type invalidEnvironmentRestartDocker struct{ *updatingDocker }
+
+func (d invalidEnvironmentRestartDocker) ResolveServiceRouteBindings(context.Context, *model.Project, *model.ServiceUpdate) error {
+	return model.Uncertain("ENVIRONMENT_IDENTITY_UNKNOWN")
+}
+
+func TestRecoverRestartRejectedBeforeDockerStarts(t *testing.T) {
+	for _, scenario := range []string{"verified", "container changed", "routes changed", "no reviewed identity", "past candidate intent"} {
+		t.Run(scenario, func(t *testing.T) {
+			e, j, d, routes, events := serviceFixture(t, "restart")
+			old, next, plan := j.Input.Previous, j.Input.Project, j.Input.ServiceUpdate
+			old.Mode, next.Mode = "compose", "compose"
+			plan.Previous.ContainerIDs = []string{strings.Repeat("a", 64)}
+			old.ServiceInstances = map[string]model.ServiceInstance{plan.Service: *plan.Previous}
+			plan.Instance.Release.Image = "new-image"
+			next.ServiceInstances[plan.Service] = plan.Instance
+			j.Status, j.Phase, j.Error = "recovery_required", "service_candidate_intent", "SERVICE_UPDATE_RECOVERY_REQUIRED"
+			live := &snippetServiceRoutes{fakeRoutes: routes, live: string(runtime.Snippet(*old, old.Active))}
+			switch scenario {
+			case "container changed":
+				d.verifyErr = model.Fail("SERVICE_REVIEW_CHANGED")
+			case "routes changed":
+				live.live = "unrecognized routes"
+			case "no reviewed identity":
+				plan.Previous.ContainerIDs = nil
+			case "past candidate intent":
+				j.Phase = "service_readiness"
+			}
+			if err := e.Store.Update(j, old); err != nil {
+				t.Fatal(err)
+			}
+			e.Docker, e.Routes = invalidEnvironmentRestartDocker{d}, live
+			got, p, err := e.ReconcileOnline(context.Background(), j.ID)
+			if len(*events) > 0 || len(live.writes) > 0 {
+				t.Fatal("recovery changed Docker or traffic", *events, live.writes)
+			}
+			if scenario != "verified" {
+				if err == nil || e.ProjectAdmission(j.ProjectID) == nil {
+					t.Fatal("unverified restart was cleared", err)
+				}
+				return
+			}
+			if err != nil || got.Status != "failed" || !strings.Contains(got.Diagnostic, "Retry the service update") || e.ProjectAdmission(j.ProjectID) != nil {
+				t.Fatal("verified previous service is still blocked", got, err)
+			}
+			if p.ServiceInstances[plan.Service].Release != plan.Previous.Release || len(p.ServicePorts) != len(next.ServicePorts) {
+				t.Fatal("recovery lost the previous service or its reserved ports", p)
+			}
+		})
+	}
+}
+
 type snippetServiceRoutes struct {
 	*fakeRoutes
 	live   string

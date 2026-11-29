@@ -9,6 +9,7 @@ import (
 type serviceProxyDocker interface {
 	SwitchServiceProxy(context.Context, model.Project, model.ServiceUpdate, bool) error
 	DrainedServiceProxy(context.Context, model.Project, model.ServiceUpdate, bool) error
+	RetiredServiceProxy(context.Context, model.Project, model.ServiceUpdate, bool) error
 }
 
 func (e *Engine) finishProxyService(ctx context.Context, j *model.Job, p *model.Project, old, next model.Project, plan model.ServiceUpdate, d serviceDocker) error {
@@ -38,7 +39,10 @@ func (e *Engine) finishProxyService(ctx context.Context, j *model.Job, p *model.
 	if err := e.phase(j, "service_retire_intent"); err != nil {
 		return err
 	}
-	return d.StopServiceInstance(ctx, old, *plan.Previous)
+	if err := d.StopServiceInstance(ctx, old, *plan.Previous); err != nil {
+		return err
+	}
+	return proxy.RetiredServiceProxy(ctx, next, plan, false)
 }
 
 // Caddy routes are unchanged for an internal backend, so their equality cannot
@@ -81,8 +85,15 @@ func (e *Engine) reconcileProxyService(ctx context.Context, j *model.Job, old, n
 	if err := proxy.DrainedServiceProxy(ctx, next, plan, restore); err != nil {
 		return old, err
 	}
+	// Persist the drained slot journal before any stop, including recovery.
+	if err := e.phase(j, "service_retire_intent"); err != nil {
+		return old, err
+	}
 	if restore {
 		if err := d.StopServiceInstance(ctx, next, plan.Instance); err != nil {
+			return old, err
+		}
+		if err := proxy.RetiredServiceProxy(ctx, next, plan, true); err != nil {
 			return old, err
 		}
 		return old, nil
@@ -91,6 +102,9 @@ func (e *Engine) reconcileProxyService(ctx context.Context, j *model.Job, old, n
 		return old, err
 	}
 	if err := d.StopServiceInstance(ctx, old, *plan.Previous); err != nil {
+		return old, err
+	}
+	if err := proxy.RetiredServiceProxy(ctx, next, plan, false); err != nil {
 		return old, err
 	}
 	return next, nil

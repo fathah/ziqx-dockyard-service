@@ -247,7 +247,7 @@ func (e *Engine) reconcileService(ctx context.Context, j *model.Job) (model.Proj
 			ResolveServiceRouteBindings(context.Context, *model.Project, *model.ServiceUpdate) error
 		}); ok {
 			if err := resolver.ResolveServiceRouteBindings(ctx, &next, &plan); err != nil {
-				return old, err
+				return e.reconcileRejectedServiceRestart(ctx, j, old, next, plan, d, err)
 			}
 			next.ServiceInstances[plan.Service] = plan.Instance
 			j.Input.Project, j.Input.ServiceUpdate = &next, &plan
@@ -328,5 +328,27 @@ func (e *Engine) reconcileService(ctx context.Context, j *model.Job) (model.Proj
 		}
 	}
 	old.ServicePorts = next.ServicePorts
+	return old, nil
+}
+
+func (e *Engine) reconcileRejectedServiceRestart(ctx context.Context, j *model.Job, old, next model.Project, plan model.ServiceUpdate, d serviceDocker, cause error) (model.Project, error) {
+	var fault *model.Fault
+	previous := plan.Previous
+	if j.Phase != "service_candidate_intent" || len(j.Input.RouteEdits) != 0 ||
+		previous == nil || previous.Name != plan.Instance.Name || (previous.ContainerID == "" && len(previous.ContainerIDs) == 0) ||
+		!errors.As(cause, &fault) || fault.Code != "ENVIRONMENT_IDENTITY_UNKNOWN" {
+		return old, cause
+	}
+	// Older daemons could journal an invalid manifest/environment pair. The
+	// restart can be closed if the exact reviewed containers are still running
+	// and the live routes match the previous snapshot.
+	if err := d.VerifyServiceUpdate(ctx, old, plan); err != nil {
+		return old, err
+	}
+	if err := e.Routes.Ensure(ctx, old); err != nil {
+		return old, err
+	}
+	old.ServicePorts = next.ServicePorts
+	j.Diagnostic = "The update's saved environment did not match its Compose configuration. Dockyard verified the previous service containers and routes. Retry the service update."
 	return old, nil
 }

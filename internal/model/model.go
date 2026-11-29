@@ -270,7 +270,9 @@ type ServiceProxy struct {
 	Network   string            `json:"network"`
 	NetworkID string            `json:"network_id"`
 	Addresses map[string]string `json:"addresses"`
-	Instance  ServiceInstance   `json:"instance"`
+	// DrainedServers journals slot names and addresses until retirement releases them.
+	DrainedServers map[string]string `json:"drained_servers,omitempty"`
+	Instance       ServiceInstance   `json:"instance"`
 }
 
 type DomainInfo struct {

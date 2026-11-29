@@ -430,3 +430,61 @@ func TestServiceEnvironmentCanRevertAnEarlierIndividualUpdate(t *testing.T) {
 		})
 	}
 }
+
+func TestRepeatedControlledRestartKeepsServiceEnvironment(t *testing.T) {
+	ctx := context.Background()
+	d, p, runner := runtimeServiceFixture(t)
+	runner.doc = strings.ReplaceAll(runner.doc, "keep$secret", "changed$secret")
+	const dotenv = "TOKEN=changed$secret\n"
+	files := map[string]string{".env.worker": "WORKER=enabled\n"}
+	if _, err := SaveDraft(d.Config, p, "services: supplied", dotenv, files); err != nil {
+		t.Fatal(err)
+	}
+	prepare := func() model.ServiceUpdate {
+		t.Helper()
+		plan, err := d.PlanServiceUpdate(ctx, p, "web", "restart", 0, 0, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.PrepareServiceEnvironment(ctx, p, &plan); err != nil {
+			t.Fatal(err)
+		}
+		plan.PreparedImage = runner.image
+		return plan
+	}
+	first := prepare()
+	if first.SourceRelease == nil {
+		t.Fatal("setup did not change the service environment")
+	}
+	if changed, err := d.PullServiceUpdate(ctx, p, &first); err != nil || !changed {
+		t.Fatal(changed, err)
+	}
+	p.ServiceInstances = map[string]model.ServiceInstance{"web": first.Instance}
+	active := runner.containers["web"]
+	active.Image = first.Instance.Release.Image
+	runner.containers["web"] = active
+	runner.image = "sha256:" + strings.Repeat("3", 64)
+	second := prepare()
+	if second.SourceRelease != nil {
+		t.Fatal("setup unexpectedly changed the environment again")
+	}
+	if changed, err := d.PullServiceUpdate(ctx, p, &second); err != nil || !changed {
+		t.Fatal(changed, err)
+	}
+	if err := d.StartServiceUpdate(ctx, p, second); err != nil {
+		t.Fatal("repeat restart could not start with the service's saved environment", err)
+	}
+	_, b, err := nativeRelease(d.Config, p, second.Instance.Release)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	json.Unmarshal(b, &doc)
+	svc := object(object(doc["services"])["web"])
+	if svc["image"] != runner.image || object(svc["environment"])["TOKEN"] != "changed$$secret" {
+		t.Fatal("repeat restart did not pair the new image with the existing environment")
+	}
+	if got, err := ReadReleaseEnvFiles(d.Config, p, second.Instance.Release); err != nil || !reflect.DeepEqual(got, files) {
+		t.Fatal("repeat restart lost the named environment snapshot", err)
+	}
+}

@@ -12,7 +12,9 @@ import (
 
 type proxyUpdatingDocker struct {
 	*updatingDocker
+	checkRelease               func(model.ServiceUpdate)
 	failSwitch, activeRequests bool
+	failRelease                bool
 }
 
 func (d *proxyUpdatingDocker) ResolveServiceRouteBindings(_ context.Context, _ *model.Project, plan *model.ServiceUpdate) error {
@@ -20,7 +22,8 @@ func (d *proxyUpdatingDocker) ResolveServiceRouteBindings(_ context.Context, _ *
 	return nil
 }
 
-func (d *proxyUpdatingDocker) SwitchServiceProxy(_ context.Context, _ model.Project, _ model.ServiceUpdate, restore bool) error {
+func (d *proxyUpdatingDocker) SwitchServiceProxy(_ context.Context, _ model.Project, plan model.ServiceUpdate, restore bool) error {
+	plan.Proxy.DrainedServers = map[string]string{"api1": "10.0.0.2:3000"}
 	*d.events = append(*d.events, fmt.Sprintf("proxy-switch:restore=%v", restore))
 	if d.failSwitch {
 		return model.Fail("SERVICE_PROXY_CONTROL_REQUIRED")
@@ -34,6 +37,54 @@ func (d *proxyUpdatingDocker) DrainedServiceProxy(_ context.Context, _ model.Pro
 		return model.Uncertain("SERVICE_PROXY_DRAIN_REQUIRED")
 	}
 	return nil
+}
+
+func (d *proxyUpdatingDocker) RetiredServiceProxy(_ context.Context, _ model.Project, plan model.ServiceUpdate, restore bool) error {
+	if d.checkRelease != nil {
+		d.checkRelease(plan)
+	}
+	*d.events = append(*d.events, fmt.Sprintf("proxy-released:restore=%v", restore))
+	if d.failRelease {
+		return model.Uncertain("SERVICE_PROXY_NOT_READY")
+	}
+	return nil
+}
+
+func TestProxyRetirementReleasesDrainedSlotsBeforeSuccess(t *testing.T) {
+	for _, scenario := range []string{"success", "stop-failed", "release-failed"} {
+		t.Run(scenario, func(t *testing.T) {
+			e, j, d, _, events := internalProxyFixture(t)
+			if scenario == "stop-failed" {
+				d.stopErr = model.Uncertain("SERVICE_STOP_FAILED")
+			}
+			d.failRelease = scenario == "release-failed"
+			d.checkRelease = func(plan model.ServiceUpdate) {
+				saved, err := e.Store.Job(j.ID)
+				if err != nil || saved.Phase != "service_retire_intent" || saved.Input.ServiceUpdate.Proxy.DrainedServers["api1"] != "10.0.0.2:3000" {
+					t.Fatal("retired without persisting the drained slots", saved, err)
+				}
+			}
+			e.execute(context.Background(), j)
+			done, _ := e.Store.Job(j.ID)
+			order := strings.Join(*events, ",")
+			if scenario == "stop-failed" {
+				if done.Status != "recovery_required" || strings.Contains(order, "proxy-released:") {
+					t.Fatal("released slots before a verified stop", done, order)
+				}
+			} else {
+				if !strings.HasSuffix(order, "stop-service:api,proxy-released:restore=false") {
+					t.Fatal("retired slots left drained after stop", done, order)
+				}
+				want := "succeeded"
+				if scenario == "release-failed" {
+					want = "recovery_required"
+				}
+				if done.Status != want {
+					t.Fatal("job completed without verified proxy availability", done, order)
+				}
+			}
+		})
+	}
 }
 
 func internalProxyFixture(t *testing.T) (*Engine, model.Job, *proxyUpdatingDocker, *fakeRoutes, *[]string) {
@@ -113,10 +164,10 @@ func TestInternalProxyRecoveryUsesProxyStateDespiteIdenticalCaddyRoutes(t *testi
 				t.Fatal("recovery guessed a switch from unchanged Caddy routes", *events)
 			}
 			if restore {
-				if len(p.ServiceInstances) != 0 || !strings.HasSuffix(order, "stop-service:dy-update-candidate") {
+				if len(p.ServiceInstances) != 0 || !strings.HasSuffix(order, "stop-service:dy-update-candidate,proxy-released:restore=true") {
 					t.Fatal("recovery did not retain the old backend group", p, *events)
 				}
-			} else if p.ServiceInstances["api"].Name != "dy-update-candidate" || !strings.HasSuffix(order, "stop-service:api") {
+			} else if p.ServiceInstances["api"].Name != "dy-update-candidate" || !strings.HasSuffix(order, "stop-service:api,proxy-released:restore=false") {
 				t.Fatal("recovery did not finish the verified proxy switch", p, *events)
 			}
 		})
