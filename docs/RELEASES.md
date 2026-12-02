@@ -28,6 +28,12 @@ sudo install -o root -g root -m 0755 dockyardctl-linux-amd64 /usr/local/bin/dock
 
 Then follow [installation and credentials](INSTALL.md). The daemon requires Linux/root, Docker Compose, Caddy and private policy/credentials before it can start. The downloaded operator client runs as a regular user with its authorized credentials.
 
+## 0.7.42 · Desktop 0.1.15 — unreleased
+
+- Preserve the active service's saved environment when a seamless update installs a new image and the resolved environment is unchanged. Previously, a follow-up update could use the older project snapshot and drop variables added by a prior service update.
+
+Desktop **0.1.15** bundles VPS service **0.7.42**. Install the server through **Server details → Updates** to apply the fix to future seamless service updates.
+
 ## 0.7.41 · Desktop 0.1.14 — unreleased
 
 - Keep the active service's Compose manifest and saved environment together when a controlled restart installs a new image. This prevents `ENVIRONMENT_IDENTITY_UNKNOWN` after a previous individual environment update.

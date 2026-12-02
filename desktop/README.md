@@ -4,11 +4,11 @@ A Tauri 2 desktop control room with a Rust API client and a bundled React interf
 
 ## Run on this Mac
 
-The desktop source version is **0.1.14**, bundling VPS service **0.7.41**. Install the bundled server through **Server details → Updates** to fix controlled restarts blocked by an environment mismatch. After installing the server update, click **Recover** on the affected deployment before retrying the service update.
+The desktop source version is **0.1.15**, bundling VPS service **0.7.42**. Install the server through **Server details → Updates** so successive seamless service updates preserve the active service's saved environment.
 
 Use **Services → Pull & update → Seamless updates** for a stateless frontend or API with a Compose healthcheck. Dockyard keeps its replica count, checks all replacements and switches traffic before retiring the old group. Other services keep running. An internal API without a direct domain needs the opt-in [HAProxy integration](../docs/HAPROXY_UPDATES.md). Server updates are installed separately through **Server details → Updates** and leave application containers running.
 
-The local Apple Silicon app is **0.1.14**, in `releases/dockyard-0.1.14/Dockyard.app`. From the repository root:
+The existing local Apple Silicon build is **0.1.14**, in `releases/dockyard-0.1.14/Dockyard.app`. To open that build, run this command from the repository root.
 
 ```sh
 open desktop/releases/dockyard-0.1.14/Dockyard.app
