@@ -64,8 +64,11 @@ jobs:
             -o dist/dockyard-linux-amd64 ./cmd/dockyard
           go build -trimpath -buildvcs=false -ldflags="$build_flags" \
             -o dist/dockyardctl-linux-amd64 ./cmd/dockyardctl
+          go build -trimpath -buildvcs=false -ldflags="$build_flags" \
+            -o dist/dockyard-migrator-linux-amd64 ./cmd/dockyard-migrator
           test "$(dist/dockyard-linux-amd64 -version-json | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')" = "$version"
           test "$(dist/dockyardctl-linux-amd64 -version-json | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')" = "$version"
+          test "$(dist/dockyard-migrator-linux-amd64 -version-json | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')" = "$version"
           {
             printf 'Version: %s\n' "$version"
             printf 'Source commit: %s\n' "$GITHUB_SHA"
@@ -79,11 +82,12 @@ jobs:
           mkdir -p dist/package
           install -m 0755 dist/dockyard-linux-amd64 dist/package/dockyard
           install -m 0755 dist/dockyardctl-linux-amd64 dist/package/dockyardctl
+          install -m 0755 dist/dockyard-migrator-linux-amd64 dist/package/dockyard-migrator
           cp -R deploy docs README.md dist/package/
           cp dist/BUILD-INFO.txt dist/package/
           tar -czf dist/dockyard-ubuntu-amd64.tar.gz -C dist/package .
           cd dist
-          sha256sum dockyard-linux-amd64 dockyardctl-linux-amd64 BUILD-INFO.txt \
+          sha256sum dockyard-linux-amd64 dockyardctl-linux-amd64 dockyard-migrator-linux-amd64 BUILD-INFO.txt \
             dockyard-ubuntu-amd64.tar.gz > SHA256SUMS
           sha256sum --check SHA256SUMS
 
@@ -109,6 +113,7 @@ jobs:
           gh release upload "$tag" \
             dist/dockyard-linux-amd64 \
             dist/dockyardctl-linux-amd64 \
+            dist/dockyard-migrator-linux-amd64 \
             dist/BUILD-INFO.txt \
             dist/dockyard-ubuntu-amd64.tar.gz \
             dist/SHA256SUMS \

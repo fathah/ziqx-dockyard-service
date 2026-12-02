@@ -4,14 +4,14 @@ A Tauri 2 desktop control room with a Rust API client and a bundled React interf
 
 ## Run on this Mac
 
-The desktop source version is **0.1.15**, bundling VPS service **0.7.42**. Install the server through **Server details → Updates** so successive seamless service updates preserve the active service's saved environment.
+Desktop **0.1.16** bundles VPS service **0.7.43**. Install the server update on both VPSs to use **Server details → Migration** for a read-only preflight.
 
 Use **Services → Pull & update → Seamless updates** for a stateless frontend or API with a Compose healthcheck. Dockyard keeps its replica count, checks all replacements and switches traffic before retiring the old group. Other services keep running. An internal API without a direct domain needs the opt-in [HAProxy integration](../docs/HAPROXY_UPDATES.md). Server updates are installed separately through **Server details → Updates** and leave application containers running.
 
-The existing local Apple Silicon build is **0.1.14**, in `releases/dockyard-0.1.14/Dockyard.app`. To open that build, run this command from the repository root.
+The local Apple Silicon build is **0.1.16**, in `releases/dockyard-0.1.16/Dockyard.app`. To open that build, run this command from the repository root.
 
 ```sh
-open desktop/releases/dockyard-0.1.14/Dockyard.app
+open desktop/releases/dockyard-0.1.16/Dockyard.app
 ```
 
 Quit any previously opened Dockyard instance first so the single-instance guard does not bring an older build to the foreground. This local artifact uses an ad-hoc signature; it is not notarized for distribution.
@@ -32,6 +32,12 @@ open src-tauri/target/release/bundle/macos/Dockyard.app
 Requirements: macOS 12+, Node 22.12+ or 24+, Rust 1.88+, and Xcode Command Line Tools. The default build targets the current Mac architecture; the initial verified build is Apple Silicon. Local builds seal the bundle with an ad-hoc signature and hardened runtime; this is not Developer ID notarization. The app starts locked and disconnected. **Explore the interface** opens clearly labeled, read-only sample data. No production health is inferred from the preview.
 
 For development: `npm run desktop:dev`. For a browser-only visual preview: `npm run build && npm run preview`, then open `http://127.0.0.1:1420/`. A browser preview cannot enroll, read your API, or submit writes. Frontend assets and icons are bundled; no CDN, remote fonts, analytics, or desktop auto-update service is used.
+
+## Project migration preflight
+
+In **Server details → Migration**, use **Connect destination** to import the second VPS's enrollment into a separate Keychain entry. Both VPSs need a Dockyard build with migration preflight support and enrollments with `deploy.read` and the server-wide `compose.admin` grant. Select a running managed Compose project and choose **Run preflight**.
+
+The report shows the active release, observed persistent mounts, and known destination folder, project, and domain conflicts. The companion `dockyard-migrator` release binary provides the same host-side checks through `-source-project <id>` or `-destination-folder <folder>`. This release stage is read-only. Shared database dependencies, volume ownership and other writers, restore verification, and traffic cutover are separate migration steps.
 
 ## Connect service domains and repair readiness checks
 
@@ -65,7 +71,7 @@ The GitHub release metadata, manifest and checksum-verified Ubuntu binaries are 
 
 The app offers updates for a newer verified candidate or a legacy VPS binary with no version metadata. It blocks automatic replacement when the VPS reports a newer version or a different build of the same version. Older binaries cannot report a version until updated. The app requires its saved, pinned SSH host identity and root SSH access. The launch check can show the native root-password prompt if no credential is available. Root credentials are reused from the current app run; updater connections do not save new passwords to Keychain. A failed login clears the process copy. **Forget saved root password** in Server details removes it. The password and update command do not pass through the webview.
 
-**Server details** has Connection, Access & health, Security, and Updates tabs. **Access & health → Check access** checks this Mac's Compose grant, Docker/Compose, Caddy service, the configured top-level generated-route import, route files, configuration validation, private admin socket, and saved/live route consistency. It checks folder write access inside Dockyard's running mount namespace using `nsenter`, plus the daemon's effective private-socket capability. An empty generated directory is normal; a missing import is flagged before you start a seamless update. The import check recognizes directory globs in the main Caddyfile or recursively imported files; custom snippet/environment-based imports need manual review.
+**Access & health → Check access** checks this Mac's Compose grant, Docker/Compose, Caddy service, the configured top-level generated-route import, route files, configuration validation, private admin socket, and saved/live route consistency. It checks folder write access inside Dockyard's running mount namespace using `nsenter`, plus the daemon's effective private-socket capability. An empty generated directory is normal; a missing import is flagged before you start a seamless update. The import check recognizes directory globs in the main Caddyfile or recursively imported files; custom snippet/environment-based imports need manual review.
 
 The same report includes root SSH, updater directory, installed binaries, and database/service access. It shows the latest five failed or recovery operations, with job IDs, phases and error codes, using Python's built-in read-only SQLite connection (no `sqlite3` CLI required). Journal checks summarize recognized inventory, certificate and upstream errors from up to 300 entries in the last two hours. Raw configuration, job inputs and journal messages are excluded from the response; repair and recheck buttons are available for flagged checks. These server-wide diagnostics supplement each deployment's service and route review.
 

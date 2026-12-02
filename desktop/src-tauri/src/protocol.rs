@@ -145,6 +145,8 @@ pub enum Read {
     Migration {
         project: String,
     },
+    MigrationSource { project: String },
+    MigrationDestination { folder: String },
     Audit {
         after: u64,
     },
@@ -182,6 +184,10 @@ impl Read {
             Self::Inventory {} => ("/v1/inventory".into(), "deploy.read"),
             Self::Migration { project } if id(project) && project.starts_with("existing-") =>
                 (format!("/v1/inventory/{project}/migration"), "deploy.read"),
+            Self::MigrationSource { project } if id(project) =>
+                (format!("/v1/migration/source/{project}"), "deploy.read"),
+            Self::MigrationDestination { folder } if id(folder) =>
+                (format!("/v1/migration/destination/{folder}"), "deploy.read"),
             Self::Audit { after } => (format!("/v1/audit?after={after}"), "deploy.read"),
             Self::Port { count: None } => ("/v1/ports/next".into(), "projects.write"),
             Self::Port { count: Some(count) } if (1..=3).contains(count) =>

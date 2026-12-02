@@ -1,11 +1,45 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import type { Read, Session, Pending, SetupPreview } from "./types";
+import type { Read, Session, Pending, Profile, SetupPreview } from "./types";
 export const native = isTauri();
 export const sessionInfo = () => invoke<Session>("session_info");
 export const unlock = (stay = false) => invoke<Session>("unlock", { stay });
 export const enroll = () => invoke<Session>("enroll");
 export const lock = () => invoke<void>("lock_session");
 export const forget = () => invoke<void>("forget_device");
+type MigrationTarget = {
+  project_id: string;
+  app_id: string;
+  environment: string;
+  domains: string[] | null;
+};
+export type MigrationPreflight = {
+  source: MigrationTarget & {
+    server_id: string;
+    folder: string;
+    release_id?: string;
+    blocker?: string;
+    mounts: {
+      service: string;
+      type: string;
+      volume?: string;
+      destination: string;
+      writable: boolean;
+    }[];
+  };
+  destination: {
+    server_id: string;
+    folder_exists: boolean;
+    projects: MigrationTarget[];
+    site_matchers: string[];
+    caddy_observed_at?: string;
+  };
+};
+export const migrationDestination = () =>
+  invoke<Profile | null>("migration_destination");
+export const connectMigrationDestination = () =>
+  invoke<Profile>("migration_connect");
+export const migrationPreflight = (project: string, destinationPin: string) =>
+  invoke<MigrationPreflight>("migration_preflight", { project, destinationPin });
 export const read = <T>(read: Read) => invoke<T>("read_api", { read });
 export type DomainHTTPSCheck = {
   state: string;

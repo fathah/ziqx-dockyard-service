@@ -1,18 +1,19 @@
 # Automated Ubuntu releases
 
-The [release workflow](../.github/workflows/release.yml) runs on pushes to the `release` branch. It checks out that exact commit, installs the current stable Go toolchain, verifies modules, runs race tests and vet, then builds both binaries natively on Ubuntu 22.04 with CGO enabled for SQLite.
+The [release workflow](../.github/workflows/release.yml) runs on pushes to the `release` branch. It checks out that exact commit, installs the current stable Go toolchain, verifies modules, runs race tests and vet, then builds the binaries natively on Ubuntu 22.04 with CGO enabled for SQLite.
 
 The target is **Linux x86-64 (`amd64`) on Ubuntu 22.04 or newer**. These are dynamically linked native binaries; they require the host's compatible glibc. This workflow does not build ARM64 binaries. Build metadata records the source commit, Actions run, Go/compiler and glibc versions.
 
-The release reads the server version from [`VERSION`](../VERSION) and embeds that version and the source commit in both Go binaries. Inspect either binary without root credentials or a running service using `dockyard -version` or `dockyard -version-json` (`dockyardctl` supports the same flags). Development builds without release flags report `dev` and `unknown`.
+The release reads the server version from [`VERSION`](../VERSION) and embeds that version and the source commit in the Go binaries. Use `-version` or `-version-json` on any binary without root credentials or a running service. Development builds without release flags report `dev` and `unknown`.
 
 Each successful commit produces a GitHub Release tagged `release-<full-commit-sha>` with these assets:
 
 - `dockyard-linux-amd64` — privileged deployment daemon
 - `dockyardctl-linux-amd64` — backend/operator client
-- `dockyard-ubuntu-amd64.tar.gz` — install bundle with both binaries, systemd unit, sample policy, Caddy include and documentation
+- `dockyard-migrator-linux-amd64` — read-only migration preflight CLI
+- `dockyard-ubuntu-amd64.tar.gz` — install bundle with the binaries, systemd unit, sample policy, Caddy include and documentation
 - `BUILD-INFO.txt` — source and build metadata
-- `SHA256SUMS` — checksums for both binaries, build metadata and the install bundle
+- `SHA256SUMS` — checksums for all binaries, build metadata and the install bundle
 
 Upload happens to a draft first; the workflow publishes it only after all assets upload successfully. A failed upload can leave a draft, which a rerun resumes. Rerunning an already published commit preserves its existing assets. Separate commit releases remain available. Action versions are pinned to verified commits; the Go toolchain follows the stable channel, so different source releases can use newer Go patches.
 
@@ -27,6 +28,13 @@ sudo install -o root -g root -m 0755 dockyardctl-linux-amd64 /usr/local/bin/dock
 ```
 
 Then follow [installation and credentials](INSTALL.md). The daemon requires Linux/root, Docker Compose, Caddy and private policy/credentials before it can start. The downloaded operator client runs as a regular user with its authorized credentials.
+
+## 0.7.43 · Desktop 0.1.16 — unreleased
+
+- Add **Server details → Migration** to connect a destination VPS and run a read-only preflight for one project. Inspect the active Compose and environment revisions, persistent mounts, and known destination conflicts.
+- Ship `dockyard-migrator` as a separate Ubuntu CLI for the same host-side checks.
+
+Cross-server preflight requires VPS service **0.7.43** on both servers and desktop **0.1.16**.
 
 ## 0.7.42 · Desktop 0.1.15 — unreleased
 

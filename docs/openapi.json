@@ -2,7 +2,7 @@
   "openapi": "3.1.1",
   "info": {
     "title": "Ziqx Dockyard Service API",
-    "version": "0.7.39",
+    "version": "0.7.43",
     "summary": "Privileged VPS deployment agent \u2014 initial staging implementation",
     "description": "All /v1/* calls require TLS 1.3 mTLS plus seven signed request headers. The client leaf certificate DER SHA-256 is pinned to the HMAC key; root policy limits its scopes/projects. HMAC signing keys stay on the backend/operator client. A browser viewing docs uses a trusted operator client certificate through its certificate store.\n\nSigning input is LF-separated UTF-8 with no trailing LF:\n\ndeploy-agent-v1\nserverID\nkeyID\ntimestamp\nidempotencyKey\nactorID\nrequestID\ncanonicalScopes\nHTTPMethod\nexactRequestTarget\nlowercaseHex(SHA256(rawBody))\n\nX-Deploy-Signature is lowercase hex HMAC-SHA256 of that input. serverID comes from root policy. exactRequestTarget includes the escaped path and exact raw query in transmitted order. Scopes are sorted, unique, single-space-separated; timestamp skew is at most 60 seconds. Duplicate headers/JSON keys/query keys, unknown JSON/query fields, encoded/noncanonical paths and controls are rejected. GET bodies are forbidden. Maximum body is 128 KiB.\n\nMutations return durable 202 jobs. Reuse operation/request IDs and identical actor, method, target, scopes and exact raw body for retries; refresh timestamp/signature. Transport keys may rotate. The original acceptance envelope remains queued; poll the job for current status. One outstanding job per project; one global FIFO worker. Unknown side effects block mutations pending local recovery.\n\nThese are custom signed scopes, not OAuth scopes. x-required-scopes documents each operation's permissions. New environment snapshots, including inline Compose environments, additionally need deploy.environment. All new deployments require compose_yaml; stateless blue-green stacks support multiple services, and stacks with managed named volumes require single-slot mode. Health/documentation resources require only mTLS at the agent listener. The bundled documentation viewer is read-only and never executes API operations or contacts external services.\n\nSQLite is the authoritative metadata store. Project, domain, release, job and audit inventory reads use stored state without project file/Docker/Caddy reads. Native service update eligibility additionally verifies the current immutable Compose manifest. Status/log/deploy/recovery operations still inspect live dependencies and verify immutable files. Service inventory describes recorded slot bindings, not current running health.\n\nExisting /docker projects and effective Caddyfile host/upstream metadata are observed into SQLite at startup and every five minutes. Legacy projects are classified as production inventory without adopting Docker/Caddy ownership. GET /v1/inventory requires deploy.read and all-project access, and reads only cached safe metadata. Source warnings/timestamps distinguish stale observations; observed ports remain reserved.\n\nIndividual service updates preserve the complete Compose project and its dependencies. Seamless service updates are production-only and switch only the routed stateless app; stateful services use restart."
   },
@@ -1640,6 +1640,139 @@
         "x-requires-all-projects": true
       }
     },
+    "/v1/migration/source/{id}": {
+      "get": {
+        "operationId": "inspectMigrationSource",
+        "summary": "Inspect a source project for cross-server migration",
+        "tags": [
+          "Projects"
+        ],
+        "description": "Requires deploy.read and a server-wide compose.admin grant. Verifies the active Compose and environment revisions and inspects persistent mounts on the running source stack. Returns only redacted metadata. The report is advisory and grants no authority to transfer or cut over.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/KeyID"
+          },
+          {
+            "$ref": "#/components/parameters/Timestamp"
+          },
+          {
+            "$ref": "#/components/parameters/Scopes"
+          },
+          {
+            "$ref": "#/components/parameters/Idempotency"
+          },
+          {
+            "$ref": "#/components/parameters/Actor"
+          },
+          {
+            "$ref": "#/components/parameters/RequestID"
+          },
+          {
+            "$ref": "#/components/parameters/ProjectID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Read-only migration inventory.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MigrationSource"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "x-required-scopes": ["deploy.read"],
+        "x-requires-all-projects": true
+      }
+    },
+    "/v1/migration/destination/{folder}": {
+      "get": {
+        "operationId": "inspectMigrationDestination",
+        "summary": "Inspect a destination server for cross-server migration",
+        "tags": [
+          "Projects"
+        ],
+        "description": "Requires deploy.read and a server-wide compose.admin grant. Reports whether the folder already exists and reads registered project identities, domains and cached Caddy host matchers.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/KeyID"
+          },
+          {
+            "$ref": "#/components/parameters/Timestamp"
+          },
+          {
+            "$ref": "#/components/parameters/Scopes"
+          },
+          {
+            "$ref": "#/components/parameters/Idempotency"
+          },
+          {
+            "$ref": "#/components/parameters/Actor"
+          },
+          {
+            "$ref": "#/components/parameters/RequestID"
+          },
+          {
+            "name": "folder",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,47}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Read-only migration inventory.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MigrationDestination"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "x-required-scopes": ["deploy.read"],
+        "x-requires-all-projects": true
+      }
+    },
     "/v1/inventory/{id}/migration": {
       "get": {
         "operationId": "assessExistingMigration",
@@ -2983,6 +3116,138 @@
       }
     },
     "schemas": {
+      "MigrationSource": {
+        "type": "object",
+        "required": [
+          "project_id",
+          "app_id",
+          "environment",
+          "domains",
+          "server_id",
+          "folder",
+          "mounts"
+        ],
+        "properties": {
+          "project_id": {
+            "type": "string"
+          },
+          "app_id": {
+            "type": "string"
+          },
+          "environment": {
+            "type": "string"
+          },
+          "domains": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "server_id": {
+            "type": "string"
+          },
+          "folder": {
+            "type": "string"
+          },
+          "release_id": {
+            "type": "string"
+          },
+          "blocker": {
+            "type": "string"
+          },
+          "mounts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "service",
+                "type",
+                "destination",
+                "writable"
+              ],
+              "properties": {
+                "service": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string"
+                },
+                "volume": {
+                  "type": "string"
+                },
+                "destination": {
+                  "type": "string"
+                },
+                "writable": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        }
+      },
+      "MigrationDestination": {
+        "type": "object",
+        "required": [
+          "server_id",
+          "folder_exists",
+          "projects",
+          "site_matchers"
+        ],
+        "properties": {
+          "server_id": {
+            "type": "string"
+          },
+          "folder_exists": {
+            "type": "boolean"
+          },
+          "projects": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "project_id",
+                "app_id",
+                "environment",
+                "domains"
+              ],
+              "properties": {
+                "project_id": {
+                  "type": "string"
+                },
+                "app_id": {
+                  "type": "string"
+                },
+                "environment": {
+                  "type": "string"
+                },
+                "domains": {
+                  "type": [
+                    "array",
+                    "null"
+                  ],
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "site_matchers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "caddy_observed_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "Hostname": {
         "type": "string",
         "maxLength": 253,

@@ -14,6 +14,7 @@ build:
 	mkdir -p bin
 	CGO_ENABLED=1 go build -trimpath -ldflags='$(VERSION_FLAGS)' -o bin/dockyard ./cmd/dockyard
 	CGO_ENABLED=1 go build -trimpath -ldflags='$(VERSION_FLAGS)' -o bin/dockyardctl ./cmd/dockyardctl
+	CGO_ENABLED=1 go build -trimpath -ldflags='$(VERSION_FLAGS)' -o bin/dockyard-migrator ./cmd/dockyard-migrator
 
 compose-check:
 	DOCKYARD_COMPOSE_TEST=1 go test ./internal/runtime -run 'Test(ComposeLiteralEnvironmentRoundTrip|SubmittedMultiServiceComposeRoundTrip|Native.*RoundTrip)' -v

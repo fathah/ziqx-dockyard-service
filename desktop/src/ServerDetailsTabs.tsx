@@ -1,5 +1,11 @@
 import { useId, useRef, useState, type ReactNode } from "react";
-import { Activity, Download, Server, ShieldCheck } from "lucide-react";
+import {
+  Activity,
+  ArrowRightLeft,
+  Download,
+  Server,
+  ShieldCheck,
+} from "lucide-react";
 import Button from "./Button";
 
 const tabs = [
@@ -7,6 +13,7 @@ const tabs = [
   { id: "access", label: "Access & health", icon: Activity },
   { id: "security", label: "Security", icon: ShieldCheck },
   { id: "updates", label: "Updates", icon: Download },
+  { id: "migration", label: "Migration", icon: ArrowRightLeft },
 ] as const;
 type Tab = (typeof tabs)[number]["id"];
 
@@ -58,7 +65,7 @@ export default function ServerDetailsTabs(content: Record<Tab, ReactNode>) {
           hidden={selected !== tab.id}
           tabIndex={0}
         >
-          {content[tab.id]}
+          {(tab.id !== "migration" || selected === tab.id) && content[tab.id]}
         </div>
       ))}
     </div>

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-migration-preflight"
+description = "Enables the migration_preflight command without any pre-configured scope."
+commands.allow = ["migration_preflight"]
+
+[[permission]]
+identifier = "deny-migration-preflight"
+description = "Denies the migration_preflight command without any pre-configured scope."
+commands.deny = ["migration_preflight"]

@@ -7,6 +7,7 @@ mod project_logos;
 mod auth_window;
 mod credential_cache;
 mod domain_https;
+mod migration;
 mod protocol;
 mod providers;
 mod setup;
@@ -594,46 +595,7 @@ async fn enroll(c: State<'_, Control>) -> Result<Value, String> {
                 );
             }
         }
-        let path = native::with_prompt(|| {
-            rfd::FileDialog::new()
-                .set_title("Enroll this Mac · select a private Dockyard enrollment")
-                .add_filter("Enrollment", &["json"])
-                .pick_file()
-        })
-        .ok_or("Enrollment cancelled")?;
-        use std::{
-            io::Read,
-            os::unix::{
-                ffi::OsStrExt,
-                fs::{MetadataExt, OpenOptionsExt},
-            },
-        };
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&path)
-            .map_err(|_| "Cannot open enrollment file")?;
-        let meta = file
-            .metadata()
-            .map_err(|_| "Cannot inspect enrollment file")?;
-        if !meta.is_file()
-            || meta.uid() != unsafe { libc::geteuid() }
-            || meta.mode() & 0o077 != 0
-            || meta.len() > 128 * 1024
-            || path.as_os_str().as_bytes().contains(&0)
-        {
-            return Err(
-                "Enrollment must be a regular file owned by you, chmod 600, up to 128 KiB".into(),
-            );
-        }
-        let mut bytes = Zeroizing::new(Vec::new());
-        file.take(128 * 1024 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| "Cannot read enrollment")?;
-        if bytes.len() > 128 * 1024 {
-            return Err("Enrollment is too large".into());
-        }
-        serde_json::from_slice(&bytes).map_err(|_| "Invalid enrollment format".into())
+        select_enrollment("Enroll this Mac · select a private Dockyard enrollment")
     })
     .await?;
     let s = make_session(
@@ -657,6 +619,48 @@ async fn enroll(c: State<'_, Control>) -> Result<Value, String> {
     inner.profile = Some(p.clone());
     inner.session = Some(s);
     Ok(json!({"unlocked":true,"profile":p,"jobs":[]}))
+}
+fn select_enrollment(title: &str) -> Result<Enrollment, String> {
+    let path = native::with_prompt(|| {
+        rfd::FileDialog::new()
+            .set_title(title)
+            .add_filter("Enrollment", &["json"])
+            .pick_file()
+    })
+    .ok_or("Enrollment cancelled")?;
+    use std::{
+        io::Read,
+        os::unix::{
+            ffi::OsStrExt,
+            fs::{MetadataExt, OpenOptionsExt},
+        },
+    };
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&path)
+        .map_err(|_| "Cannot open enrollment file")?;
+    let meta = file
+        .metadata()
+        .map_err(|_| "Cannot inspect enrollment file")?;
+    if !meta.is_file()
+        || meta.uid() != unsafe { libc::geteuid() }
+        || meta.mode() & 0o077 != 0
+        || meta.len() > 128 * 1024
+        || path.as_os_str().as_bytes().contains(&0)
+    {
+        return Err(
+            "Enrollment must be a regular file owned by you, chmod 600, up to 128 KiB".into(),
+        );
+    }
+    let mut bytes = Zeroizing::new(Vec::new());
+    file.take(128 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "Cannot read enrollment")?;
+    if bytes.len() > 128 * 1024 {
+        return Err("Enrollment is too large".into());
+    }
+    serde_json::from_slice(&bytes).map_err(|_| "Invalid enrollment format".into())
 }
 #[tauri::command]
 async fn unlock(c: State<'_, Control>, stay: Option<bool>) -> Result<Value, String> {
@@ -1679,6 +1683,9 @@ fn main() {
             unlock,
             lock_session,
             forget_device,
+            migration::migration_destination,
+            migration::migration_connect,
+            migration::migration_preflight,
             read_api,
             check_domain_https,
             preview_blue_green,

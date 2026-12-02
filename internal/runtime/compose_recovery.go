@@ -22,7 +22,7 @@ func (d Docker) ObserveCompose(ctx context.Context, p model.Project) (*model.Rel
 	if _, green := p.Slots["green"]; green {
 		return nil, model.Uncertain("COMPOSE_RECOVERY_UNSUPPORTED")
 	}
-	before, err := d.recoveryContainers(ctx, p)
+	before, err := d.nativeNamespaceContainers(ctx, p, "blue")
 	if err != nil {
 		return nil, err
 	}
@@ -93,7 +93,7 @@ func (d Docker) ObserveCompose(ctx context.Context, p model.Project) (*model.Rel
 			return nil, err
 		}
 	}
-	after, err := d.recoveryContainers(ctx, p)
+	after, err := d.nativeNamespaceContainers(ctx, p, "blue")
 	if err != nil {
 		return nil, err
 	}
@@ -103,9 +103,9 @@ func (d Docker) ObserveCompose(ctx context.Context, p model.Project) (*model.Rel
 	return observed, nil // nil means all positively identified containers are stopped/absent.
 }
 
-func (d Docker) recoveryContainers(ctx context.Context, p model.Project) ([]Container, error) {
+func (d Docker) nativeNamespaceContainers(ctx context.Context, p model.Project, slot string) ([]Container, error) {
 	// Include orphans: Compose ps for a candidate can hide services from the old release.
-	result, err := d.Runner.Run(ctx, d.Config.DockerBinary, projectDir(d.Config, p), []string{"ps", "--all", "--quiet", "--no-trunc", "--filter", "label=com.docker.compose.project=" + d.composeName(p, "blue")})
+	result, err := d.Runner.Run(ctx, d.Config.DockerBinary, projectDir(d.Config, p), []string{"ps", "--all", "--quiet", "--no-trunc", "--filter", "label=com.docker.compose.project=" + d.composeName(p, slot)})
 	if err != nil || result.Truncated {
 		return nil, model.Fail("DOCKER_UNAVAILABLE")
 	}
@@ -129,7 +129,7 @@ func (d Docker) recoveryContainers(ctx context.Context, p model.Project) ([]Cont
 		return nil, model.Fail("DOCKER_UNAVAILABLE")
 	}
 	for _, c := range containers {
-		if !expected[c.ID] || !d.ownsNative(p, "blue", c) || c.Config.Labels["com.docker.compose.oneoff"] == "True" {
+		if !expected[c.ID] || !d.ownsNative(p, slot, c) || c.Config.Labels["com.docker.compose.oneoff"] == "True" {
 			return nil, model.Uncertain("CONTAINER_OWNERSHIP_UNKNOWN")
 		}
 		delete(expected, c.ID)

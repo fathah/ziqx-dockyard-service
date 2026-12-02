@@ -17,7 +17,7 @@ SQLite tracks projects, releases, slots, service revisions, domains, DNS record 
 
 ## Development
 
-Push to the `release` branch to run tests and build Ubuntu x86-64 binaries automatically. GitHub Releases receives `dockyard`, `dockyardctl`, build metadata and checksums for each successful source commit. See [automated releases](docs/RELEASES.md).
+Push to the `release` branch to run tests and build Ubuntu x86-64 binaries automatically. GitHub Releases receives `dockyard`, `dockyardctl`, `dockyard-migrator`, build metadata and checksums for each successful source commit. See [automated releases](docs/RELEASES.md).
 
 The server version lives in [`VERSION`](VERSION). Release and local `make build` binaries print it with `dockyard -version` or `dockyard -version-json`; the JSON output also reports the build commit and target platform. Local builds identify their commit as `local`.
 

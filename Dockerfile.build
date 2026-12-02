@@ -10,8 +10,10 @@ RUN go mod download
 COPY . .
 RUN go test -race ./... && go vet ./...
 RUN CGO_ENABLED=1 go build -trimpath -ldflags="-s -w -X github.com/ziqx/ziqx-dockyard-service/internal/buildinfo.Version=${DOCKYARD_VERSION} -X github.com/ziqx/ziqx-dockyard-service/internal/buildinfo.Commit=${DOCKYARD_COMMIT}" -o /out/dockyard ./cmd/dockyard && \
-    CGO_ENABLED=1 go build -trimpath -ldflags="-s -w -X github.com/ziqx/ziqx-dockyard-service/internal/buildinfo.Version=${DOCKYARD_VERSION} -X github.com/ziqx/ziqx-dockyard-service/internal/buildinfo.Commit=${DOCKYARD_COMMIT}" -o /out/dockyardctl ./cmd/dockyardctl
+    CGO_ENABLED=1 go build -trimpath -ldflags="-s -w -X github.com/ziqx/ziqx-dockyard-service/internal/buildinfo.Version=${DOCKYARD_VERSION} -X github.com/ziqx/ziqx-dockyard-service/internal/buildinfo.Commit=${DOCKYARD_COMMIT}" -o /out/dockyardctl ./cmd/dockyardctl && \
+    CGO_ENABLED=1 go build -trimpath -ldflags="-s -w -X github.com/ziqx/ziqx-dockyard-service/internal/buildinfo.Version=${DOCKYARD_VERSION} -X github.com/ziqx/ziqx-dockyard-service/internal/buildinfo.Commit=${DOCKYARD_COMMIT}" -o /out/dockyard-migrator ./cmd/dockyard-migrator
 RUN /out/dockyard -version-json | grep -F "\"version\":\"${DOCKYARD_VERSION}\"" && \
-    /out/dockyardctl -version-json | grep -F "\"version\":\"${DOCKYARD_VERSION}\""
+    /out/dockyardctl -version-json | grep -F "\"version\":\"${DOCKYARD_VERSION}\"" && \
+    /out/dockyard-migrator -version-json | grep -F "\"version\":\"${DOCKYARD_VERSION}\""
 FROM scratch AS binaries
 COPY --from=build /out/ /

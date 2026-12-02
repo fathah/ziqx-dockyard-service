@@ -235,6 +235,10 @@ func query(r *http.Request, allowed ...string) (map[string]string, error) {
 func (a *API) read(w http.ResponseWriter, r *http.Request, p auth.Principal) {
 	e := a.Engine
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/v1/"), "/")
+	if len(parts) == 3 && parts[0] == "migration" && (parts[1] == "source" || parts[1] == "destination") {
+		a.migrationPreflight(w, r, p, parts[1], parts[2])
+		return
+	}
 	if len(parts) == 3 && parts[0] == "inventory" && parts[2] == "migration" {
 		if !require(w, p, "deploy.read", "") {
 			return

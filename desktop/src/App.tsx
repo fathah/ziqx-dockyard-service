@@ -4,6 +4,7 @@ import useRecentProjects from "./useRecentProjects";
 import DomainHTTPS from "./DomainHTTPS";
 import { domainTarget } from "./domainRoutes";
 import ServerDetailsTabs from "./ServerDetailsTabs";
+import ServerMigration from "./ServerMigration";
 import ServerDiagnostics from "./ServerDiagnostics";
 import ServerUpdater from "./ServerUpdater";
 import HomeServerUpdate from "./HomeServerUpdate";
@@ -3455,6 +3456,18 @@ function Security({
                   : !p?.server_ip
                     ? "Connect an enrolled VPS to check for updates."
                     : "Unlock with Touch ID from the Connection tab to check for updates."}
+              </p>
+            </section>
+          )
+        }
+        migration={
+          p && native && unlocked ? (
+            <ServerMigration source={p} />
+          ) : (
+            <section className="panel">
+              <h2>Project migration</h2>
+              <p className="muted">
+                Open the Mac app and unlock your source server to run a preflight.
               </p>
             </section>
           )
