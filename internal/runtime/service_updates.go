@@ -532,9 +532,10 @@ func (d Docker) PullServiceUpdate(ctx context.Context, p model.Project, plan *mo
 	if plan.Mode == "seamless" && len(images[0].Config.Volumes) > 0 {
 		return false, model.Fail("SERVICE_IMAGE_HAS_STORAGE")
 	}
-	if plan.Mode == "restart" && plan.SourceRelease == nil {
-		// Pull the configured tag, but recreate the active instance from its
-		// own manifest and environment snapshot, including same-name overrides.
+	if plan.SourceRelease == nil {
+		// Pull the configured tag, then reuse the active service's manifest and
+		// environment snapshot. A prior individual update may have applied a
+		// newer environment without changing the project's current release.
 		r = plan.Previous.Release
 		_, b, err = nativeRelease(d.Config, p, r)
 		if err != nil {
@@ -543,10 +544,12 @@ func (d Docker) PullServiceUpdate(ctx context.Context, p model.Project, plan *mo
 		doc = nil
 		json.Unmarshal(b, &doc)
 		svc = object(object(doc["services"])[plan.Previous.Name])
-		for key, raw := range object(doc["networks"]) {
-			name, _ := object(raw)["name"].(string)
-			if aliases := plan.Previous.NetworkAliases[name]; len(aliases) > 0 {
-				object(svc["networks"])[key] = map[string]any{"aliases": aliases}
+		if plan.Mode == "restart" {
+			for key, raw := range object(doc["networks"]) {
+				name, _ := object(raw)["name"].(string)
+				if aliases := plan.Previous.NetworkAliases[name]; len(aliases) > 0 {
+					object(svc["networks"])[key] = map[string]any{"aliases": aliases}
+				}
 			}
 		}
 	}

@@ -431,18 +431,27 @@ func TestServiceEnvironmentCanRevertAnEarlierIndividualUpdate(t *testing.T) {
 	}
 }
 
-func TestRepeatedControlledRestartKeepsServiceEnvironment(t *testing.T) {
+func TestRepeatedServiceUpdateKeepsServiceEnvironment(t *testing.T) {
+	for _, mode := range []string{"restart", "seamless"} {
+		t.Run(mode, func(t *testing.T) {
+			testRepeatedServiceUpdateKeepsEnvironment(t, mode)
+		})
+	}
+}
+
+func testRepeatedServiceUpdateKeepsEnvironment(t *testing.T, mode string) {
+	t.Helper()
 	ctx := context.Background()
 	d, p, runner := runtimeServiceFixture(t)
-	runner.doc = strings.ReplaceAll(runner.doc, "keep$secret", "changed$secret")
-	const dotenv = "TOKEN=changed$secret\n"
+	runner.doc = strings.ReplaceAll(runner.doc, `"TOKEN":"keep$secret"`, `"TOKEN":"keep$secret","ZIQX_WHATSAPP_PUBLIC_URL":"https://connect.example.com"`)
+	const dotenv = "TOKEN=keep$secret\nZIQX_WHATSAPP_PUBLIC_URL=https://connect.example.com\n"
 	files := map[string]string{".env.worker": "WORKER=enabled\n"}
 	if _, err := SaveDraft(d.Config, p, "services: supplied", dotenv, files); err != nil {
 		t.Fatal(err)
 	}
 	prepare := func() model.ServiceUpdate {
 		t.Helper()
-		plan, err := d.PlanServiceUpdate(ctx, p, "web", "restart", 0, 0, "")
+		plan, err := d.PlanServiceUpdate(ctx, p, "web", mode, 3000, 0, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -462,7 +471,9 @@ func TestRepeatedControlledRestartKeepsServiceEnvironment(t *testing.T) {
 	p.ServiceInstances = map[string]model.ServiceInstance{"web": first.Instance}
 	active := runner.containers["web"]
 	active.Image = first.Instance.Release.Image
-	runner.containers["web"] = active
+	active.Config.Labels["com.docker.compose.service"] = first.Instance.Name
+	delete(runner.containers, "web")
+	runner.containers[first.Instance.Name] = active
 	runner.image = "sha256:" + strings.Repeat("3", 64)
 	second := prepare()
 	if second.SourceRelease != nil {
@@ -472,7 +483,7 @@ func TestRepeatedControlledRestartKeepsServiceEnvironment(t *testing.T) {
 		t.Fatal(changed, err)
 	}
 	if err := d.StartServiceUpdate(ctx, p, second); err != nil {
-		t.Fatal("repeat restart could not start with the service's saved environment", err)
+		t.Fatal("repeat update could not start with the service's saved environment", err)
 	}
 	_, b, err := nativeRelease(d.Config, p, second.Instance.Release)
 	if err != nil {
@@ -480,11 +491,11 @@ func TestRepeatedControlledRestartKeepsServiceEnvironment(t *testing.T) {
 	}
 	var doc map[string]any
 	json.Unmarshal(b, &doc)
-	svc := object(object(doc["services"])["web"])
-	if svc["image"] != runner.image || object(svc["environment"])["TOKEN"] != "changed$$secret" {
-		t.Fatal("repeat restart did not pair the new image with the existing environment")
+	svc := object(object(doc["services"])[second.Instance.Name])
+	if svc["image"] != runner.image || object(svc["environment"])["ZIQX_WHATSAPP_PUBLIC_URL"] != "https://connect.example.com" {
+		t.Fatal("repeat update did not pair the new image with the existing Connect environment")
 	}
 	if got, err := ReadReleaseEnvFiles(d.Config, p, second.Instance.Release); err != nil || !reflect.DeepEqual(got, files) {
-		t.Fatal("repeat restart lost the named environment snapshot", err)
+		t.Fatal("repeat update lost the named environment snapshot", err)
 	}
 }
