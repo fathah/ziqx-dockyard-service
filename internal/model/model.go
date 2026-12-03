@@ -180,6 +180,7 @@ type RouteEdit struct {
 }
 
 type Input struct {
+	ReplacesRecovery     string          `json:"replaces_recovery,omitempty"`
 	ConfigurationUpdates []ServiceUpdate `json:"configuration_updates,omitempty"`
 	RouteTarget          *PublishedRoute `json:"route_target,omitempty"`
 	ServiceUpdate        *ServiceUpdate  `json:"service_update,omitempty"`

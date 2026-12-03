@@ -905,20 +905,28 @@ func (a *API) mutate(w http.ResponseWriter, r *http.Request, principal auth.Prin
 		accepted(w, j)
 		return
 	}
-	if err := e.ProjectAdmission(id); err != nil {
-		fail(w, err, request)
-		return
+	var replacesRecovery string
+	if admissionErr := e.ProjectAdmission(id); admissionErr != nil {
+		var fault *model.Fault
+		if action == "deploy" && errors.As(admissionErr, &fault) && fault.Code == "RECOVERY_REQUIRED" {
+			replacesRecovery = a.restartRecoveryReplacement(r, id, body)
+		}
+		if replacesRecovery == "" {
+			fail(w, admissionErr, request)
+			return
+		}
 	}
 	busy, err := e.Store.Busy(id)
 	if err != nil {
 		fail(w, err, request)
 		return
 	}
-	if busy {
+	if busy && replacesRecovery == "" {
 		problem(w, 409, "PROJECT_BUSY", request)
 		return
 	}
 	j = model.Job{ID: state.NewID("job-"), ProjectID: id, Action: action, Status: "queued", Phase: "accepted", Actor: principal.Actor, RequestID: request, Created: time.Now().UTC()}
+	j.Input.ReplacesRecovery = replacesRecovery
 	if err = e.Store.Capacity(e.Config.MaxQueuedJobs, e.Config.MaxProjects, action == "project_create"); err != nil {
 		fail(w, err, request)
 		return

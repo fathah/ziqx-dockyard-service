@@ -181,3 +181,54 @@ func TestLogsOfNeverActivatedProjectUseFirstCandidate(t *testing.T) {
 		t.Fatal("logs of a never-activated project were rejected", w.Body.String())
 	}
 }
+
+func TestControlledDeployReplacesFailedInPlaceServiceStart(t *testing.T) {
+	a, docker, _, send := apiFixture(t)
+	a.Engine.Config.Keys[0].Projects = []string{"*"}
+	a.Engine.Config.Keys[0].Scopes = append(a.Engine.Config.Keys[0].Scopes, "compose.admin")
+	var err error
+	a.Auth, err = auth.New(a.Engine.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Engine.Docker = nativePreparer{docker, a.Engine.Config}
+	p := model.Project{ID: "demo", AppID: "demo", Mode: "compose", Environment: model.Production, State: "running", Active: "blue", Slots: map[string]model.Release{"blue": {ID: "rel-original"}}}
+	if err := os.Mkdir(filepath.Join(a.Engine.Config.ProjectsRoot, p.ID), 0700); err != nil {
+		t.Fatal(err)
+	}
+	web := model.ServiceInstance{Name: "web"}
+	old := model.Job{ID: "job-failed-restart", ProjectID: p.ID, Action: "service_update", Status: "recovery_required", Phase: "service_candidate_intent", Error: "SERVICE_UPDATE_RECOVERY_REQUIRED", Created: time.Now(), Input: model.Input{ServiceUpdate: &model.ServiceUpdate{Mode: "restart", Instance: web, Previous: &web}}}
+	if err := a.Engine.Store.Accept(old, &p, "failed-restart", "fp", 10, 10); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"environment":"production","mode":"restart","compose_yaml":"services:\n  web:\n    image: nginx:alpine\n","env_file":"","env_files":{},"expected_release_id":"rel-original"}`
+	scopes := "deploy.environment deploy.execute"
+	path := "/v1/projects/demo/deploy"
+	if w := send("POST", path, strings.Replace(body, "rel-original", "rel-stale", 1), scopes, "stale-recovery-deploy"); w.Code != 409 || !strings.Contains(w.Body.String(), "CONFIGURATION_CHANGED") {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if w := send("POST", path, strings.Replace(body, "restart", "seamless", 1), scopes, "seamless-recovery-deploy"); w.Code != 503 || !strings.Contains(w.Body.String(), "RECOVERY_REQUIRED") {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if got, err := a.Engine.Store.Job(old.ID); err != nil || got.Status != old.Status {
+		t.Fatal("rejected deployment changed recovery", got, err)
+	}
+	w := send("POST", path, body, scopes, "controlled-recovery-deploy")
+	if w.Code != 202 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if got, err := a.Engine.Store.Job(old.ID); err != nil || got.Status != "failed" || got.Error != old.Error {
+		t.Fatal("original failure was not retained", got, err)
+	}
+	next, err := a.Engine.Store.Next()
+	if err != nil || next.Input.ReplacesRecovery != old.ID {
+		t.Fatal("replacement recovery job was not recorded", next, err)
+	}
+	next.Status, next.Phase = "failed", "pulling"
+	if err := a.Engine.Store.Update(next, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := a.Engine.Store.Job(old.ID); err != nil || got.Status != "recovery_required" {
+		t.Fatal("preparation failure did not restore original recovery", got, err)
+	}
+}

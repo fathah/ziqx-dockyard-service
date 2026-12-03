@@ -187,6 +187,8 @@ If the filesystem/live route is divergent, no recognized snippet exists, or the 
 
 From 0.7.39, a failed controlled restart of a service without assigned public domains can be closed even while it is unhealthy: recovery verifies its immutable Compose configuration hash, image, replica/container identity and unchanged public routes. It records the observed replacement and finishes the job as failed with `SERVICE_UNHEALTHY_RECONCILED`, preserving a diagnostic that health is still failing. The project can then accept a corrected configuration deployment using Controlled restart. No container is started or stopped by this recovery branch. Routed apps, unknown identities, changed routes, and ambiguous configuration remain subject to their existing recovery checks.
 
+When a controlled service restart fails during container start, a controlled full configuration deployment can replace its recovery job after validating the new Compose, checking the expected release, and verifying the existing route. Route changes and seamless updates still require recovery. A replacement that fails before changing live state restores the original recovery job.
+
 Desktop 0.1.12 clears a first-attempt `503 RECOVERY_REQUIRED` or `UPDATE_IN_PROGRESS` rejection rather than keeping an unconfirmed write. Existing unconfirmed writes can be resolved with **Check & clear**; a new submission also tries a read-only request lookup first. It clears a request only after the server confirms absence and the signed-request settling window has elapsed, or tracks the accepted job if one exists. Unknown network outcomes are retained for inspection rather than resent automatically.
 
 ## Backups and quotas

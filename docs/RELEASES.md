@@ -29,6 +29,10 @@ sudo install -o root -g root -m 0755 dockyardctl-linux-amd64 /usr/local/bin/dock
 
 Then follow [installation and credentials](INSTALL.md). The daemon requires Linux/root, Docker Compose, Caddy and private policy/credentials before it can start. The downloaded operator client runs as a regular user with its authorized credentials.
 
+## 0.7.44 — unreleased
+
+- Allow a controlled configuration deployment to replace a failed in-place service restart after checking the current release and route. If preparation fails before changing live state, the original recovery job is restored.
+
 ## 0.7.43 · Desktop 0.1.16 — unreleased
 
 - Add **Server details → Migration** to connect a destination VPS and run a read-only preflight for one project. Inspect the active Compose and environment revisions, persistent mounts, and known destination conflicts.

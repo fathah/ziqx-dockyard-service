@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/ziqx/ziqx-dockyard-service/internal/auth"
+	"github.com/ziqx/ziqx-dockyard-service/internal/secure"
 )
 
 // Recover an interrupted operation from the desktop app. This runs the same
@@ -38,4 +39,35 @@ func (a *API) reconcileJob(w http.ResponseWriter, r *http.Request, principal aut
 		return
 	}
 	write(w, 200, map[string]any{"job_id": job.ID, "project_id": job.ProjectID, "status": job.Status, "error": job.Error, "warning": job.Warning, "project_state": project.State, "containers_preserved": true})
+}
+
+// A full controlled deploy can replace a failed in-place service start. The
+// full deploy verifies the original routes and Docker ownership before replacing
+// containers, then verifies health and routing before activating the release.
+func (a *API) restartRecoveryReplacement(r *http.Request, project string, body []byte) string {
+	var input deployRequest
+	if secure.Decode(body, &input) != nil || input.Mode != "restart" ||
+		input.ExpectedRelease == nil || *input.ExpectedRelease == "" ||
+		input.Domains != nil || input.RouteService != nil || input.RoutePort != nil {
+		return ""
+	}
+	e := a.Engine
+	p, err := e.Store.Project(project)
+	if err != nil || !p.NativeCompose() || p.ZeroDowntime || p.State != "running" {
+		return ""
+	}
+	job, err := e.Store.RecoveryJob(project)
+	if err != nil || job.Action != "service_update" || job.Phase != "service_candidate_intent" ||
+		job.Error != "SERVICE_UPDATE_RECOVERY_REQUIRED" || len(job.Input.RouteEdits) != 0 {
+		return ""
+	}
+	plan := job.Input.ServiceUpdate
+	if plan == nil || plan.Mode != "restart" || plan.Proxy != nil || plan.Previous == nil ||
+		plan.Instance.Name != plan.Previous.Name {
+		return ""
+	}
+	if err := e.Routes.Ensure(r.Context(), p); err != nil {
+		return ""
+	}
+	return job.ID
 }

@@ -178,6 +178,14 @@ func (s *Store) Blocked(project string) (bool, error) {
 	e := s.DB.QueryRow("SELECT count(*) FROM jobs WHERE project_id=? AND status='recovery_required'", project).Scan(&n)
 	return n > 0, e
 }
+func (s *Store) RecoveryJob(project string) (model.Job, error) {
+	var id string
+	if err := s.DB.QueryRow("SELECT id FROM jobs WHERE project_id=? AND status='recovery_required'", project).Scan(&id); err != nil {
+		return model.Job{}, err
+	}
+	return s.Job(id)
+}
+
 func (s *Store) Busy(id string) (bool, error) {
 	var n int
 	e := s.DB.QueryRow("SELECT count(*) FROM jobs WHERE project_id=? AND status IN ('running','queued','recovery_required')", id).Scan(&n)
@@ -278,6 +286,17 @@ func (s *Store) Accept(j model.Job, p *model.Project, key, fingerprint string, m
 			}
 		}
 	}
+	if j.Input.ReplacesRecovery != "" {
+		previous, err := jobWithStatus(tx, j.Input.ReplacesRecovery, j.ProjectID, "recovery_required")
+		if err != nil {
+			return err
+		}
+		previous.Status = "failed"
+		previous.Warning = "REPLACED_BY_CONTROLLED_DEPLOY"
+		if err := writeJobStatus(tx, previous); err != nil {
+			return err
+		}
+	}
 	b, _ := json.Marshal(j)
 	in, _ := json.Marshal(j.Input)
 	if _, e = tx.Exec("INSERT INTO jobs(id,project_id,status,data,input) VALUES(?,?,?,?,?)", j.ID, j.ProjectID, j.Status, b, in); e != nil {
@@ -291,6 +310,27 @@ func (s *Store) Accept(j model.Job, p *model.Project, key, fingerprint string, m
 	}
 	return tx.Commit()
 }
+func jobWithStatus(tx *sql.Tx, id, project, status string) (model.Job, error) {
+	var j model.Job
+	var data []byte
+	err := tx.QueryRow("SELECT data FROM jobs WHERE id=? AND project_id=? AND status=?", id, project, status).Scan(&data)
+	if err == nil {
+		err = json.Unmarshal(data, &j)
+	}
+	return j, err
+}
+
+func writeJobStatus(tx *sql.Tx, j model.Job) error {
+	data, err := json.Marshal(j)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec("UPDATE jobs SET status=?,data=? WHERE id=?", j.Status, data, j.ID); err != nil {
+		return err
+	}
+	return audit(tx, j)
+}
+
 func (s *Store) Update(j model.Job, p *model.Project) error {
 	tx, e := s.DB.Begin()
 	if e != nil {
@@ -301,6 +341,16 @@ func (s *Store) Update(j model.Job, p *model.Project) error {
 	in, _ := json.Marshal(j.Input)
 	if _, e = tx.Exec("UPDATE jobs SET status=?,data=?,input=? WHERE id=?", j.Status, b, in, j.ID); e != nil {
 		return e
+	}
+	if j.Input.ReplacesRecovery != "" && j.Status == "failed" && (j.Phase == "validating" || j.Phase == "pulling") {
+		previous, err := jobWithStatus(tx, j.Input.ReplacesRecovery, j.ProjectID, "failed")
+		if err != nil {
+			return err
+		}
+		previous.Status, previous.Warning = "recovery_required", ""
+		if err := writeJobStatus(tx, previous); err != nil {
+			return err
+		}
 	}
 	if p != nil {
 		b, _ = json.Marshal(p)
