@@ -7,6 +7,9 @@ use sha2::{Digest, Sha256};
 use ssh2::Session;
 use tauri::{AppHandle, State};
 
+#[path = "migration_sources.rs"]
+pub mod sources;
+
 #[derive(Deserialize, Serialize)]
 pub struct Endpoint {
     id: String,
@@ -177,23 +180,27 @@ pub async fn migration_database_inspect(
     selected(&project)?;
     let _gate = c.server_gate.lock().await;
     let (from, to, lease) = hosts(&c, &server_account, destination_id).await?;
+    let scope = match view {
+        View::Sources | View::Catalog => {
+            Some(sources::ProjectScope::load(&c, &from, &project, &lease).await?)
+        }
+        _ => None,
+    };
     native_task(&c, move || {
         let s = [from.id.as_str(), to.id.as_str(), project.as_str()];
         match view {
-            View::Sources => Ok(Data::Sources(metadata(
-                &from.connect(&app)?,
-                &from,
-                "db-sources",
-                &s,
-                &lease,
-            )?)),
-            View::Catalog if valid_endpoint(&selector) => Ok(Data::Catalog(metadata(
-                &from.connect(&app)?,
-                &from,
-                "db-catalog",
-                &[s[0], s[1], s[2], &selector],
-                &lease,
-            )?)),
+            View::Sources | View::Catalog => {
+                let ssh = from.connect(&app)?;
+                let list = scope.ok_or("Refresh the source project.")?
+                    .endpoints(&ssh, &from, &s, &lease)?;
+                if matches!(view, View::Sources) {
+                    return Ok(Data::Sources(list));
+                }
+                sources::require_endpoint(&list, &selector)?;
+                Ok(Data::Catalog(metadata(
+                    &ssh, &from, "db-catalog", &[s[0], s[1], s[2], &selector], &lease,
+                )?))
+            }
             View::Dumps => Ok(Data::Dumps(archives(&to.connect(&app)?, &to, &s, &lease)?)),
             View::Targets if archive_id(&selector) => Ok(Data::Targets(metadata(
                 &to.connect(&app)?,
@@ -291,9 +298,11 @@ pub async fn migration_database_dump(
     }
     let _gate = c.server_gate.lock().await;
     let (from, to, lease) = hosts(&c, &server_account, destination_id).await?;
+    let scope = sources::ProjectScope::load(&c, &from, &project, &lease).await?;
     native_task(&c, move || {
         let source = from.connect(&app)?;
-        let dest = to.connect(&app)?;
+        let list = scope.endpoints(&source, &from, &[&from.id, &to.id, &project], &lease)?;
+        sources::require_endpoint(&list, &endpoint)?;
         let cat: Catalog = metadata(
             &source,
             &from,
@@ -310,6 +319,7 @@ pub async fn migration_database_dump(
             "Copy database {} from {} to {} for {project}",
             db.name, from.id, to.id
         ))?;
+        let dest = to.connect(&app)?;
         relay(
             &source,
             &from,

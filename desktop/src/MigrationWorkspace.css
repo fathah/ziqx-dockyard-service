@@ -108,6 +108,60 @@
   padding-top: 16px;
   border-top: 1px solid var(--line);
 }
+.migration-search,
+.migration-search-input {
+  position: relative;
+}
+.migration-search-input svg {
+  position: absolute;
+  top: 50%;
+  right: 10px;
+  transform: translateY(-50%);
+  pointer-events: none;
+  color: #606875;
+}
+.migration-workspace .migration-search input {
+  padding-right: 32px;
+}
+.migration-search-menu {
+  position: absolute;
+  z-index: 5;
+  inset: calc(100% + 4px) 0 auto;
+  padding: 4px;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 6px 22px #18233321;
+}
+.migration-search-menu ul {
+  max-height: min(16rem, 36vh);
+  overflow-y: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.migration-search-menu li,
+.migration-search-menu p {
+  padding: 8px 10px;
+  font-weight: 400;
+}
+.migration-search-menu li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-radius: 4px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.migration-search-menu small {
+  margin-left: 8px;
+  color: #606875;
+}
+.migration-search-menu li[data-active="true"],
+.migration-search-menu li:hover {
+  background: #eaf3fe;
+  color: #164d88;
+}
 .migration-readiness ul {
   display: grid;
   gap: 6px;
@@ -297,6 +351,24 @@
 }
 .migration-db-stage .migration-field {
   max-width: 32rem;
+}
+.migration-db-choice {
+  display: grid;
+  gap: 4px;
+  color: var(--ink);
+  background: #f6f8fb;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 12px 14px;
+  overflow-wrap: anywhere;
+}
+.migration-db-choice small {
+  color: #515c68;
+}
+.migration-db-steps button[aria-pressed="true"] {
+  color: #18598d;
+  border-color: #81afe0;
+  background: #eaf3fe;
 }
 .migration-workspace .migration-notice,
 .migration-workspace .migration-attention,

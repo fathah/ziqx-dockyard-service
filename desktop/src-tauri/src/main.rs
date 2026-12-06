@@ -6,6 +6,7 @@ mod auth_window;
 mod credential_cache;
 mod domain_https;
 mod migration;
+mod jev;
 mod migration_prepare;
 mod native;
 mod project_logos;
@@ -1677,6 +1678,8 @@ fn main() {
             migration_prepare::volumes::migration_volume_plan,
             migration_prepare::volumes::migration_volume_copy,
             migration_prepare::databases::migration_database_inspect,
+            migration_prepare::databases::sources::migration_database_detect,
+            jev::migration_jev_key,
             migration_prepare::databases::migration_database_dump,
             migration_prepare::databases::migration_database_restore,
             migration_prepare::databases::database_browse,

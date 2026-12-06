@@ -76,6 +76,12 @@ export type DatabaseSelection = Pick<VolumeSelection, "serverAccount" | "destina
 export type DatabaseEndpoint = { id: string; name: string; kind: "docker" | "host"; compose: string; service: string; default_db: string };
 export type DatabaseTarget = DatabaseEndpoint & { cluster_id: string; problem: string };
 export type SourceDatabase = { name: string; token: string };
+export type DatabaseGroup = "project" | "shared";
+export type DatabaseChoice = { endpoint: string; instance: string; database: string; token: string };
+export const detectDatabase = (selection: DatabaseSelection, service: string, group: DatabaseGroup) =>
+  invoke<{ choice: DatabaseChoice | null; basis: "settings" | "jev" | "uncertain" | "no_candidates" | "settings_unmatched" }>(
+    "migration_database_detect", { ...selection, service, group });
+export const configureJevKey = (remove: boolean) => invoke<void>("migration_jev_key", { remove });
 export type DatabaseCatalog = { databases: SourceDatabase[]; recovery: boolean };
 type DatabaseContents = { tables: number; rows: number; large_objects: number; large_bytes: number; data_hash: string };
 export type DatabaseDump = DatabaseContents & {

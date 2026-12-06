@@ -9,6 +9,7 @@ import {
   Server,
 } from "lucide-react";
 import Button from "./Button";
+import MigrationSearchSelect from "./MigrationSearchSelect";
 import MigrationDatabases from "./MigrationDatabases";
 import MigrationServicePicker, {
   routedService,
@@ -362,34 +363,36 @@ export default function ServerMigration({
               </select>
             </label>
           </div>
-          <label className="migration-field">
-            Project
-            <select
-              value={project}
-              disabled={changing || loading || !projects?.length}
-              onChange={(e) => {
-                setProject(e.currentTarget.value);
-                setServices(null);
-                setService("");
-                setServiceError("");
-                changeContext();
-              }}
-            >
-              <option value="">
-                {loading
-                  ? "Loading projects…"
-                  : projects?.length
-                    ? "Choose a project"
-                    : "No running Compose projects"}
-              </option>
-              {projects?.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.app_id || p.adoption?.source_name || p.id} ·{" "}
-                  {p.environment}
-                </option>
-              ))}
-            </select>
-          </label>
+          <MigrationSearchSelect
+            label="Project"
+            searchPlaceholder="Search projects by name or environment…"
+            placeholder={
+              loading
+                ? "Loading projects…"
+                : projects?.length
+                  ? "Choose a project"
+                  : "No running Compose projects"
+            }
+            options={(projects ?? []).map((p) => ({
+              value: p.id,
+              label: p.app_id || p.adoption?.source_name || p.id,
+              detail: p.environment,
+              keywords: [
+                p.id,
+                p.adoption?.source_name,
+                p.adoption?.compose_project,
+              ].join(" "),
+            }))}
+            value={project}
+            disabled={changing || loading || !projects?.length}
+            onChange={(id) => {
+              setProject(id);
+              setServices(null);
+              setService("");
+              setServiceError("");
+              changeContext();
+            }}
+          />
           {projectError && (
             <div role="alert" className="migration-notice">
               <p>{projectError}</p>
@@ -574,7 +577,12 @@ export default function ServerMigration({
               aria-label="Database migration"
             >
               <MigrationDatabases
-                key={JSON.stringify([activeServer, destination.id, project])}
+                key={JSON.stringify([
+                  activeServer,
+                  destination.id,
+                  project,
+                  release,
+                ])}
                 selection={{
                   serverAccount: activeServer,
                   destinationId: destination.id,
@@ -582,6 +590,8 @@ export default function ServerMigration({
                 }}
                 destination={destination.profile.name}
                 source={source.name}
+                projectName={projectName || selected.id}
+                service={routedService(selected) || service}
                 ready={ready}
                 busy={changing}
                 setBusy={setBusy}

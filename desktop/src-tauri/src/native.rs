@@ -233,6 +233,10 @@ pub fn cloudflare_token(app: &tauri::AppHandle) -> Result<Zeroizing<String>, Str
     secure_prompt(app, "Connect Cloudflare", "Paste a user API token with Zone Read and DNS Edit permissions for the domains you want to manage. Saved only in this Mac’s Keychain.".into(), "Cloudflare API token", "Connect")
 }
 
+pub fn jev_key(app: &tauri::AppHandle) -> Result<Zeroizing<String>, String> {
+    secure_prompt(app, "Connect TypeSafe Jev", "Enter your TypeSafe API key. Dockyard saves it in this Mac’s Keychain and uses it to suggest a source database.".into(), "TypeSafe API key", "Use key")
+}
+
 #[allow(deprecated)]
 fn secure_prompt(
     app: &tauri::AppHandle,

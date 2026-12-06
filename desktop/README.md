@@ -8,10 +8,10 @@ Desktop bundles the VPS service version recorded in [`VERSION`](../VERSION) and 
 
 Use **Services → Pull & update → Seamless updates** for a stateless frontend or API with a Compose healthcheck. Dockyard keeps its replica count, checks all replacements and switches traffic before retiring the old group. Other services keep running. An internal API without a direct domain needs the opt-in [HAProxy integration](../docs/HAPROXY_UPDATES.md). Server updates are installed separately through **Server details → Updates** and leave application containers running.
 
-The local Apple Silicon build is **Desktop 0.1.26** with **backend 0.7.50**. To open that build, run this command from the repository root.
+The local Apple Silicon build is **Desktop 0.1.27** with **backend 0.7.50**. To open that build, run this command from the repository root.
 
 ```sh
-open desktop/releases/dockyard-0.1.26-backend-0.7.50/Dockyard.app
+open desktop/releases/dockyard-0.1.27/Dockyard.app
 ```
 
 Quit any previously opened Dockyard instance first so the single-instance guard does not bring an older build to the foreground. This local artifact uses an ad-hoc signature; it is not notarized for distribution.
@@ -63,10 +63,10 @@ Verification covers file contents, names, permissions, numeric ownership, modifi
 
 ## Copy a project database
 
-1. In **Server details → Migration**, select the saved destination and source project. Check both migrators and install the bundled helper where prompted.
-2. Choose **Continue to migration → Database → Find source databases** and select the old VPS’s core PostgreSQL or a PostgreSQL container. The database list loads for that instance. Pick the one logical database this project needs and select **Copy and verify snapshot**. The source continues serving requests during the snapshot and verification scans.
-3. A verified archive is saved in the destination’s private Dockyard state. **Use a saved snapshot** lists this project’s snapshots for the selected pair of servers. The receiving database service can be prepared after the dump is staged.
-4. In the project’s existing Compose file on the destination, the PostgreSQL service must be running, accessible through its local Unix socket, and using a writable named volume or persistent directory for its data. Choose **Find destination PostgreSQL**, confirm the service and logical database name, then choose **Restore and verify**. Dockyard can create the named database or restore into an empty, unused one. A populated target, an active client, an ambiguous project, or the original PostgreSQL cluster blocks the restore.
+1. In **Server details → Migration**, choose the destination and search for your project. Check the two migrators, then open **Database**.
+2. Select **Find my database**. Dockyard checks the active app service’s connection settings on your Mac. When it needs a suggestion, TypeSafe Jev compares project and catalog names using an API key saved in Keychain. Review the proposed database, or use **Choose manually** to search. The project list includes its active Compose PostgreSQL services. **Shared VPS PostgreSQL** opens the old server’s core database catalog.
+3. Select **Copy database to** the destination. Dockyard takes a consistent source dump, checks the saved archive, finds the project’s PostgreSQL service and imports after you review the native restore confirmation. An empty snapshot pauses for review. When several destination services are eligible, choose the one the app uses.
+4. Desktop shows **Database copied and verified** after the destination passes verification. The destination service must be running with persistent storage and a new or empty database. If the service is not ready yet, the snapshot remains available on the destination. **Saved snapshots and Jev settings → Use a saved snapshot** resumes a copy after reopening Desktop.
 
 The helper supports PostgreSQL 12 and newer with a compatible dump client. The destination needs the same or a newer PostgreSQL major version, compatible locales and the extensions used by the database. The destination Compose login owns the restored objects. Configure additional login roles and permissions on the destination when the app uses them. Foreign tables and subscriptions require a separate migration.
 
@@ -74,7 +74,7 @@ Dockyard checks the archive SHA-256 on the destination and compares per-table ro
 
 ### Sync writes made after the dump
 
-In **Server details → Migration**, load the saved dump, select its destination Compose service and enter the name of the verified restore. Choose **Use an existing verified restore → Sync and verify changes**. You can resume this step after reopening Desktop. Keep the destination database idle and continue sending application writes to the source.
+Select **Sync newer writes** after verification. To resume an existing verified restore, choose its saved snapshot, open **Restore options → Review destination before import**, select the original service and database, then choose **Sync an already verified restore**. Keep the destination database idle while the source continues accepting writes.
 
 Dockyard scans a repeatable-read source snapshot, transfers the contents of changed tables, and reconciles sequence allocation state and PostgreSQL large objects. The destination validates its previous checkpoint, applies the changes in one transaction and fingerprints the result before commit. It then reads the committed data back in a fresh transaction. An interrupted transfer rolls back. If acknowledgement is lost after commit, the next sync recovers its checkpoint. A changed schema, independent edits on the destination, active destination clients, or a changed materialized view can block the sync. A fresh database restored from a new dump can be used when the schema has changed. For an older restore whose large-object identities cannot be established, restore the saved dump into a fresh staging database.
 

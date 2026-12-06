@@ -29,7 +29,12 @@ sudo install -o root -g root -m 0755 dockyardctl-linux-amd64 /usr/local/bin/dock
 
 Then follow [installation and credentials](INSTALL.md). The daemon requires Linux/root, Docker Compose, Caddy and private policy/credentials before it can start. The downloaded operator client runs as a regular user with its authorized credentials.
 
-## 0.7.50 · Desktop 0.1.26 — unreleased
+## Desktop 0.1.27 · backend 0.7.50
+
+- Migration has a searchable project picker. Database discovery uses the selected project’s active Compose services, with a separate choice for shared VPS PostgreSQL. Find my database checks the app’s connection settings and can ask TypeSafe Jev for a suggestion based on catalog names.
+- Copy database takes a consistent dump, imports it into an eligible project database, and verifies the destination. Empty snapshots pause for review. Saved snapshots can resume an interrupted copy.
+
+## 0.7.50 · Desktop 0.1.26
 
 - Migration groups app files, a project database and Docker volumes into separate tasks. Database snapshots, restores and catch-up each have their own step. Returning to a task retains selections and results for the current project and destination.
 - Database discovery retries the same local PostgreSQL login through `template1` when the default maintenance database is unavailable. The updated helper identifies socket, login, client and catalog failures and skips the server-wide volume scan for services with no mounts or only excluded mount types. **Set up migrator** installs this helper independently on each server.
