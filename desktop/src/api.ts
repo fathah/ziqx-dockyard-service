@@ -1,5 +1,5 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
-import type { Read, Session, Pending, SavedServer, SetupPreview } from "./types";
+import type { Read, Session, Pending, SavedServer, SetupPreview, SetupResult } from "./types";
 export const native = isTauri();
 export const sessionInfo = () => invoke<Session>("session_info");
 export const unlock = (stay = false) => invoke<Session>("unlock", { stay });
@@ -162,11 +162,12 @@ export const inspectServer = (request: {
   ssh_port: number;
   name: string;
   import_policy: boolean;
-}) => invoke<SetupPreview>("setup_inspect", { request });
-export const installServer = (id: string) =>
-  invoke<Session>("setup_install", { id });
-export const resumeSetup = () => invoke<Session>("setup_resume");
-export const cancelSetup = () => invoke<void>("setup_cancel");
+}, serverAccount?: string) => invoke<SetupPreview>("setup_inspect", { request, serverAccount });
+export const installServer = (id: string, serverAccount?: string) =>
+  invoke<SetupResult>("setup_install", { id, serverAccount });
+export const resumeSetup = (serverAccount?: string, setupId?: string) =>
+  invoke<SetupResult>("setup_resume", { serverAccount, setupId });
+export const cancelSetup = (id: string) => invoke<void>("setup_cancel", { id });
 export type ServerUpdatePreview = {
   source_commit: string;
   candidate_version: string;

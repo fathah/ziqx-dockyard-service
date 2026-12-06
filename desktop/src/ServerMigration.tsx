@@ -47,7 +47,7 @@ export default function ServerMigration({
   >({});
   const [receipt, setReceipt] = useState<api.MigrationReceipt | null>(null);
   const [checkedAt, setCheckedAt] = useState("");
-  const destinations = servers.filter(({ id }) => id !== activeServer);
+  const destinations = servers.filter(({ id, setup_id }) => id !== activeServer && !setup_id);
   const destination = destinations.find(({ id }) => id === destinationId);
   const selected = projects?.find((p) => p.id === project);
   const release = selected?.slots[selected.active_slot ?? ""]?.id;

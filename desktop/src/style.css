@@ -2681,6 +2681,17 @@ pre.terminal {
 .setup-progress > .failed {
   color: #a24930;
 }
+.setup-log summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.setup-log pre {
+  max-height: 15rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
 .setup-body .field-label {
   display: grid;
   gap: 8px;

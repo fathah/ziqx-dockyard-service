@@ -1,5 +1,5 @@
 import Button from "./Button";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowRight,
   AlertCircle,
@@ -14,13 +14,14 @@ import {
 } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
 import * as api from "./api";
-import type { Session, SetupPreview } from "./types";
+import type { SavedServer, SetupPreview, SetupResult } from "./types";
 import { setupAdvice } from "./setupError";
+import { useSetupLog, type SetupProgress } from "./useSetupLog";
 import Help from "./Help";
 
 const stages = [
   ["preflight", "Check server folders and permissions"],
-  ["verify", "Verify installation files"],
+  ["verify", "Upload and verify installation files"],
   ["dependencies", "Prepare Docker, Compose and Caddy"],
   ["credentials", "Install private server credentials"],
   ["caddy", "Validate and connect Caddy"],
@@ -32,21 +33,37 @@ const stages = [
 export default function SetupWizard({
   close,
   ready,
+  serverAccount,
+  pending,
 }: {
   close: () => void;
-  ready: (s: Session) => void;
+  ready: (s: SetupResult) => void;
+  serverAccount?: string;
+  pending?: SavedServer;
 }) {
-  const [step, setStep] = useState(-1);
-  const [name, setName] = useState("Production VPS");
+  const [step, setStep] = useState(pending ? 3 : serverAccount ? 1 : -1);
+  const [name, setName] = useState(
+    pending?.profile.name ?? (serverAccount ? "" : "Production VPS"),
+  );
   const [ip, setIP] = useState("");
+  const connectionName = name.trim() || (serverAccount ? ip.trim() : "");
   const [port, setPort] = useState("22");
   const [policy, setPolicy] = useState(false);
   const [plan, setPlan] = useState<SetupPreview | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [copyStatus, setCopyStatus] = useState("");
+  const [logFeedback, setLogFeedback] = useState("");
   const [phase, setPhase] = useState("");
-  const [attempted, setAttempted] = useState(false);
+  const [attempted, setAttempted] = useState(Boolean(pending));
+  const setupLog = useSetupLog(pending?.setup_id);
+  const recordProgress = setupLog.progress;
+  const reviewId = useRef<string | undefined>(undefined);
+  const cancelReview = useCallback(() => {
+    if (reviewId.current)
+      void api.cancelSetup(reviewId.current).catch(() => {});
+    reviewId.current = undefined;
+  }, []);
   const dialog = useRef<HTMLElement>(null);
   const busyRef = useRef(false);
   busyRef.current = busy;
@@ -56,7 +73,7 @@ export default function SetupWizard({
     const keyboard = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !busyRef.current) {
         e.preventDefault();
-        void api.cancelSetup().catch(() => {});
+        cancelReview();
         close();
       }
       if (e.key !== "Tab") return;
@@ -86,13 +103,14 @@ export default function SetupWizard({
       document.removeEventListener("keydown", keyboard);
       if (previous?.isConnected) previous.focus();
     };
-  }, [close]);
+  }, [close, cancelReview]);
   useEffect(() => {
     if (!api.native) return;
     let cleanup: (() => void) | undefined;
     let alive = true;
-    void listen<{ phase: string }>("setup-progress", ({ payload }) => {
-      if (alive && stages.some(([id]) => id === payload.phase))
+    void listen<SetupProgress>("setup-progress", ({ payload }) => {
+      const stage = stages.find(([id]) => id === payload.phase);
+      if (alive && stage && recordProgress(payload, stage[1]))
         setPhase(payload.phase);
     }).then((fn) => {
       if (alive) cleanup = fn;
@@ -102,19 +120,23 @@ export default function SetupWizard({
       alive = false;
       cleanup?.();
     };
-  }, []);
+  }, [recordProgress]);
   async function inspect() {
     setBusy(true);
     setError("");
     setCopyStatus("");
     try {
-      const plan = await api.inspectServer({
-        os: "ubuntu",
-        server_ip: ip.trim(),
-        ssh_port: Number(port),
-        name: name.trim(),
-        import_policy: policy,
-      });
+      const plan = await api.inspectServer(
+        {
+          os: "ubuntu",
+          server_ip: ip.trim(),
+          ssh_port: Number(port),
+          name: connectionName,
+          import_policy: policy,
+        },
+        serverAccount,
+      );
+      reviewId.current = plan.id;
       setPlan(plan);
       setStep(2);
     } catch (e) {
@@ -130,12 +152,31 @@ export default function SetupWizard({
     setAttempted(true);
     setPhase("preflight");
     setStep(3);
+    const id = pending?.setup_id ?? plan?.id;
+    setupLog.begin(id);
+    setLogFeedback("");
     try {
-      ready(
-        resume ? await api.resumeSetup() : await api.installServer(plan!.id),
-      );
+      const result = resume
+        ? await api.resumeSetup(serverAccount, serverAccount ? id : undefined)
+        : await api.installServer(plan!.id, serverAccount);
+      setupLog.complete();
+      ready(result);
     } catch (e) {
+      setupLog.fail(String(e));
       setError(String(e));
+      // Cancellation before the receipt was saved requires a new inspection.
+      if (
+        serverAccount &&
+        !resume &&
+        !String(e).includes("Setup completed and was saved")
+      ) {
+        const saved = await api.savedServers().catch(() => null);
+        if (saved && !saved.some((server) => server.setup_id === plan?.id)) {
+          setPlan(null);
+          setAttempted(false);
+          setStep(1);
+        }
+      }
       const advice = setupAdvice(String(e));
       if (advice?.phase && stages.some(([id]) => id === advice.phase))
         setPhase(advice.phase);
@@ -145,12 +186,13 @@ export default function SetupWizard({
   }
   function dismiss() {
     if (busy) return;
-    void api.cancelSetup().catch(() => {});
+    cancelReview();
     close();
   }
   function chooseSetup() {
     if (busy) return;
-    void api.cancelSetup().catch(() => {});
+    if (serverAccount) return dismiss();
+    cancelReview();
     setPlan(null);
     setError("");
     setCopyStatus("");
@@ -158,7 +200,7 @@ export default function SetupWizard({
   }
   function startOver() {
     if (busy) return;
-    void api.cancelSetup().catch(() => {});
+    cancelReview();
     setPlan(null);
     setName("Production VPS");
     setIP("");
@@ -185,7 +227,13 @@ export default function SetupWizard({
         <div className="modal-heading">
           <div>
             <div className="eyebrow">Server setup</div>
-            <h2 id="setup-title">Set up your server</h2>
+            <h2 id="setup-title">
+              {pending
+                ? `Resume setup for ${pending.profile.name}`
+                : serverAccount
+                  ? "Set up a new VPS"
+                  : "Set up your server"}
+            </h2>
           </div>
           <Button
             type="button"
@@ -248,11 +296,6 @@ export default function SetupWizard({
                       {copyStatus && <span role="status">{copyStatus}</span>}
                     </div>
                   )}
-                  <p>
-                    {step === 3
-                      ? "After fixing the issue, click Resume installation below. Your existing setup credentials will be reused."
-                      : "After fixing the issue, click Connect and inspect again."}
-                  </p>
                 </>
               ) : error.startsWith("DOCKYARD_SETUP_ERROR:") ? (
                 "Setup needs attention. Close this window and retry the saved installation."
@@ -351,10 +394,19 @@ export default function SetupWizard({
                   password is not.
                 </Help>
               </h3>
+              <p className="muted">
+                This installer supports Ubuntu 22.04 and 24.04 on x86-64
+                (AMD64).
+              </p>
               <label className="field-label">
-                Connection name
+                {serverAccount
+                  ? "Connection name (optional)"
+                  : "Connection name"}
                 <input
                   value={name}
+                  placeholder={
+                    serverAccount ? "Defaults to the server IP" : undefined
+                  }
                   maxLength={80}
                   onChange={(e) => setName(e.target.value)}
                   disabled={busy}
@@ -387,13 +439,17 @@ export default function SetupWizard({
                 <KeyRound size={18} />
                 <div>
                   <strong>
-                    Root password
+                    SSH user · root
                     <Help label="setup root password">
                       Entered in a native macOS secure field after SSH
                       verification. Used for setup only; never saved. Terminal
                       password storage is a separate option.
                     </Help>
                   </strong>
+                  <p className="muted">
+                    Enter the root password in the Mac prompt after confirming
+                    the SSH fingerprint.
+                  </p>
                 </div>
               </div>
               <label className="setup-checkbox">
@@ -473,9 +529,35 @@ export default function SetupWizard({
                 {busy
                   ? "Keep Dockyard open during installation."
                   : installedLocked
-                    ? "Close this window and unlock with Touch ID to connect to your saved server."
+                    ? "Close this window to view your saved server."
                     : "Resume to continue this installation."}
               </p>
+              {setupLog.transfer && <p role="status">{setupLog.transfer}</p>}
+              {setupLog.lines.length > 0 && (
+                <details className="setup-log">
+                  <summary>Setup log</summary>
+                  <pre tabIndex={0}>{setupLog.lines.join("\n")}</pre>
+                  <Button
+                    type="button"
+                    className="button small"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(
+                          setupLog.lines.join("\n"),
+                        );
+                        setLogFeedback("Setup log copied");
+                      } catch {
+                        setLogFeedback(
+                          "Select the log above and copy it manually",
+                        );
+                      }
+                    }}
+                  >
+                    <Copy size={14} /> Copy log
+                  </Button>
+                  {logFeedback && <span role="status">{logFeedback}</span>}
+                </details>
+              )}
               <div className="setup-progress" aria-live="polite">
                 {stages.map(([id, label], i) => (
                   <div
@@ -516,7 +598,7 @@ export default function SetupWizard({
                 ? chooseSetup
                 : step === 1 || step === 2
                   ? () => {
-                      void api.cancelSetup().catch(() => {});
+                      cancelReview();
                       setPlan(null);
                       setStep(step - 1);
                     }
@@ -524,7 +606,9 @@ export default function SetupWizard({
             }
           >
             {step === 0 || (step === 3 && !busy && !installedLocked)
-              ? "Back to setup options"
+              ? serverAccount
+                ? "Close"
+                : "Back to setup options"
               : step === 1 || step === 2
                 ? "Back"
                 : "Close"}
@@ -546,7 +630,7 @@ export default function SetupWizard({
                 !api.native ||
                 busy ||
                 !ip.trim() ||
-                !name.trim() ||
+                !connectionName ||
                 !Number.isInteger(Number(port)) ||
                 Number(port) < 1 ||
                 Number(port) > 65535

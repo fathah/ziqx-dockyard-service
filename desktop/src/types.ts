@@ -119,7 +119,8 @@ export type Profile = {
   ssh_port?: number | null;
   ssh_fingerprint?: string | null;
 };
-export type SavedServer = { id: string; profile: Profile };
+export type SavedServer = { id: string; profile: Profile; setup_id?: string };
+export type SetupResult = Session | { added_server: string };
 export type SetupPreview = {
   id: string;
   server_ip: string;

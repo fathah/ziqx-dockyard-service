@@ -8,10 +8,10 @@ Desktop bundles the VPS service version recorded in [`VERSION`](../VERSION) and 
 
 Use **Services → Pull & update → Seamless updates** for a stateless frontend or API with a Compose healthcheck. Dockyard keeps its replica count, checks all replacements and switches traffic before retiring the old group. Other services keep running. An internal API without a direct domain needs the opt-in [HAProxy integration](../docs/HAPROXY_UPDATES.md). Server updates are installed separately through **Server details → Updates** and leave application containers running.
 
-The local Apple Silicon build is **0.1.21**, in `releases/dockyard-0.1.21/Dockyard.app`. To open that build, run this command from the repository root.
+The local Apple Silicon build is **0.1.24**, in `releases/dockyard-0.1.24/Dockyard.app`. To open that build, run this command from the repository root.
 
 ```sh
-open desktop/releases/dockyard-0.1.21/Dockyard.app
+open desktop/releases/dockyard-0.1.24/Dockyard.app
 ```
 
 Quit any previously opened Dockyard instance first so the single-instance guard does not bring an older build to the foreground. This local artifact uses an ad-hoc signature; it is not notarized for distribution.
@@ -35,7 +35,9 @@ For development: `npm run desktop:dev`. For a browser-only visual preview: `npm 
 
 ## Manage multiple servers
 
-Open **Server details → Manage Servers → Add server** to import the enrollment for another VPS running Dockyard. The existing enrollment stays saved. Each server keeps its own credentials, pending requests, and tracked jobs in macOS Keychain.
+Open **Server details → Manage Servers → Add server** for a new Ubuntu 22.04 or 24.04 x86-64 VPS. Enter its IP and SSH port (normally 22). An optional connection name identifies it in the picker. Verify the SSH fingerprint, enter the root password in the Mac prompt, and review the installation. Dockyard makes the new VPS available in Migration after verifying its API connection. Your current server stays active. Open **Migration → Destination server** to select the new VPS.
+
+If setup is interrupted, reopen **Manage Servers** and choose **Resume setup** beside that VPS. For a server already running Dockyard, use **Import enrollment file**. Each saved server has its own credentials, pending requests and tracked jobs in macOS Keychain.
 
 Use the **Server** picker above the workspace navigation to switch servers. Dockyard verifies the selected connection before switching. Accepted jobs continue on the VPS that owns them. From the lock screen, **Switch server** lets you choose another enrollment if the current VPS is unreachable.
 

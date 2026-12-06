@@ -43,6 +43,7 @@ fn safe_stage_path(path: &str) -> bool {
                 | "dockyard"
                 | "dockyardctl"
                 | "manifest.json"
+                | "manifest.json.part"
                 | "Caddyfile.before"
                 | "ssh-user-created"
         )
@@ -89,7 +90,7 @@ struct Advice {
     phase: Option<String>,
 }
 
-fn advice(
+pub(super) fn advice(
     title: &str,
     message: String,
     action: &str,

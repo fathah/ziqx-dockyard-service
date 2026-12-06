@@ -35,6 +35,8 @@ impl Default for Directory {
 pub struct Entry {
     id: String,
     profile: Profile,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    setup_id: Option<String>,
 }
 
 fn valid_pin(pin: &str) -> bool {
@@ -83,6 +85,7 @@ impl Directory {
                 entries.push(Entry {
                     id: id.into(),
                     profile: profile(&saved.enrollment),
+                    setup_id: saved.setup.as_ref().map(|r| r.id.clone()),
                 });
             }
         }
@@ -140,6 +143,37 @@ pub fn same_server(a: &Profile, b: &Profile) -> bool {
     a.server_id == b.server_id
         || a.server_certificate_sha256 == b.server_certificate_sha256
         || (a.server_ip.is_some() && a.server_ip == b.server_ip && a.ssh_port == b.ssh_port)
+}
+
+pub(super) fn check_setup_address(ip: std::net::IpAddr, port: u16) -> Result<(), String> {
+    if Directory::load()?.entries()?.iter().any(|e| {
+        e.profile.ssh_port == Some(port)
+            && e.profile
+                .server_ip
+                .as_deref()
+                .and_then(|s| s.parse::<std::net::IpAddr>().ok())
+                .is_some_and(|saved| saved.to_canonical() == ip.to_canonical())
+    }) {
+        return Err("This SSH address is already saved. Open its entry in Manage Servers.".into());
+    }
+    Ok(())
+}
+
+pub(super) fn register(saved: &Saved) -> Result<(), String> {
+    Directory::load()?.register(saved)
+}
+
+pub(super) fn load_additional_setup(receipt: &str) -> Result<Saved, String> {
+    let directory = Directory::load()?;
+    // Only an additional enrollment can be resumed from Manage Servers.
+    for account in &directory.additional {
+        if let Some(saved) = load_optional(account)? {
+            if saved.setup.as_ref().is_some_and(|r| r.id == receipt) {
+                return Ok(saved);
+            }
+        }
+    }
+    Err("No unfinished installation matches this server. Reload Manage Servers.".into())
 }
 
 pub fn fresh(enrollment: Enrollment) -> Saved {
@@ -287,7 +321,7 @@ pub async fn server_add(c: State<'_, Control>) -> Result<(), String> {
         if current.load(Ordering::SeqCst) != generation {
             return Err("SESSION_LOCKED".into());
         }
-        Directory::load()?.register(&connection.saved)
+        register(&connection.saved)
     })
     .await
 }

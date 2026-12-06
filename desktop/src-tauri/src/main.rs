@@ -12,6 +12,7 @@ mod project_logos;
 mod protocol;
 mod providers;
 mod servers;
+mod server_setup;
 mod setup;
 mod setup_error;
 mod terminal;
@@ -167,7 +168,7 @@ struct Control {
     native_gate: Arc<Mutex<()>>,
     server_gate: Arc<Mutex<()>>,
     provider_gate: Arc<Mutex<()>>,
-    setup: Arc<Mutex<Option<setup::Plan>>>,
+    setup: Arc<Mutex<Option<server_setup::Review>>>,
     away: Arc<SyncMutex<AwayTimer>>,
     terminal: Arc<SyncMutex<Option<terminal::Handle>>>,
 }
@@ -310,119 +311,6 @@ async fn make_session(saved: Saved, generation: u64, account: String) -> Result<
     })
 }
 
-#[tauri::command]
-async fn setup_inspect(
-    app: tauri::AppHandle,
-    c: State<'_, Control>,
-    request: setup::Request,
-) -> Result<setup::Preview, String> {
-    request.validate()?;
-    let _gate = c.server_gate.lock().await;
-    c.clear().await;
-    let generation = c.generation.load(Ordering::SeqCst);
-    let handle = app.clone();
-    let plan=native_task(&c,move || {
-        native::authenticate()?;
-        if servers::enrolled()? { return Err("A saved enrollment already exists. Unlock it, or resume its installation; setup cannot replace it".into()); }
-        setup::inspect(&handle,request)
-    }).await?;
-    if generation != c.generation.load(Ordering::SeqCst)
-        || !app
-            .get_webview_window("main")
-            .is_some_and(|w| w.is_focused().unwrap_or(false))
-    {
-        return Err("SESSION_LOCKED".into());
-    }
-    let preview = plan.preview(&setup::binary(&app, "dockyard")?);
-    *c.setup.lock().await = Some(plan);
-    Ok(preview)
-}
-
-async fn finish_setup(
-    app: &tauri::AppHandle,
-    c: &Control,
-    saved: Saved,
-    generation: u64,
-) -> Result<Value, String> {
-    let mut s = make_session(saved, generation, servers::PRIMARY.into()).await?;
-    send(&s, &read_op(&Read::Projects {})?).await?;
-    s.saved.setup = None;
-    s.persist()?;
-    let p = profile(&s.saved.enrollment);
-    let mut inner = c.inner.lock().await;
-    if generation != c.generation.load(Ordering::SeqCst)
-        || !app
-            .get_webview_window("main")
-            .is_some_and(|w| w.is_focused().unwrap_or(false))
-    {
-        return Err("SESSION_LOCKED: Setup completed and was saved. Unlock with Touch ID".into());
-    }
-    inner.profile = Some(p.clone());
-    inner.session = Some(s);
-    Ok(json!({"unlocked":true,"profile":p,"jobs":[],"server_account":servers::PRIMARY}))
-}
-
-#[tauri::command]
-async fn setup_install(
-    app: tauri::AppHandle,
-    c: State<'_, Control>,
-    id: String,
-) -> Result<Value, String> {
-    let _gate = c.server_gate.lock().await;
-    let plan = c
-        .setup
-        .lock()
-        .await
-        .take()
-        .ok_or("Setup inspection expired; connect again")?;
-    if plan.id != id || plan.created.elapsed() > Duration::from_secs(600) {
-        return Err("Setup review expired; connect again".into());
-    }
-    let generation = c.generation.load(Ordering::SeqCst);
-    let handle = app.clone();
-    let saved=native_task(&c,move || {
-        native::authenticate()?;
-        if servers::enrolled()? {return Err("A saved enrollment exists; resume it instead".into());}
-        let mode="Compose management with full server privileges";
-        let review=format!("Install Dockyard on {}:{} (Ubuntu {})\nSSH: {}\n\n{}\nInstall missing Docker/Compose/Caddy dependencies; preserve existing Compose files.\nBack up and validate Caddy before adding its private admin socket and managed import.\nInstall a 24/7 systemd service and restricted SSH connector.\nSave generated Mac credentials in Keychain before making server changes.\nRoot password is never saved.",plan.request.server_ip,plan.request.ssh_port,plan.version,plan.host,mode);
-        if native::with_prompt(|| rfd::MessageDialog::new().set_title("Review Ubuntu server installation").set_description(review).set_buttons(rfd::MessageButtons::OkCancel).show())!=rfd::MessageDialogResult::Ok {return Err("Installation cancelled; no server changes made".into());}
-        let (enrollment,receipt)=setup::material(&handle,&plan)?;
-        let saved=Saved{enrollment,pending:None,jobs:vec![],setup:Some(receipt.clone())};
-        servers::save(servers::PRIMARY, &saved)?;
-        setup::apply(&handle,&plan.session,&receipt,plan.python)?;
-        Ok(saved)
-    }).await?;
-    finish_setup(&app, &c, saved, generation).await
-}
-
-#[tauri::command]
-async fn setup_resume(app: tauri::AppHandle, c: State<'_, Control>) -> Result<Value, String> {
-    let _gate = c.server_gate.lock().await;
-    c.clear().await;
-    let generation = c.generation.load(Ordering::SeqCst);
-    let handle = app.clone();
-    let saved = native_task(&c, move || {
-        native::authenticate()?;
-        let bytes = native::load()?;
-        let saved: Saved =
-            serde_json::from_slice(&bytes).map_err(|_| "Saved enrollment is invalid")?;
-        let receipt = saved
-            .setup
-            .as_ref()
-            .ok_or("No unfinished setup is saved. Use Unlock with Touch ID")?;
-        let session = setup::resume_connection(&handle, receipt)?;
-        setup::apply(&handle, &session, receipt, false)?;
-        Ok(saved)
-    })
-    .await?;
-    finish_setup(&app, &c, saved, generation).await
-}
-
-#[tauri::command]
-async fn setup_cancel(c: State<'_, Control>) -> Result<(), String> {
-    c.setup.lock().await.take();
-    Ok(())
-}
 fn client(e: &Enrollment) -> Result<(reqwest::Client, Zeroizing<Vec<u8>>), String> {
     let secret = Zeroizing::new(e.validate()?);
     let tls = tls::configuration(e)?;
@@ -1810,10 +1698,10 @@ fn main() {
             pending_info,
             import_compose,
             import_env,
-            setup_inspect,
-            setup_install,
-            setup_resume,
-            setup_cancel,
+            server_setup::setup_inspect,
+            server_setup::setup_install,
+            server_setup::setup_resume,
+            server_setup::setup_cancel,
             terminal_connect,
             terminal_start,
             terminal_input,
@@ -1874,7 +1762,7 @@ fn main() {
                         let mut plan = c.setup.lock().await;
                         if plan
                             .as_ref()
-                            .is_some_and(|p| p.created.elapsed() > Duration::from_secs(600))
+                            .is_some_and(server_setup::Review::expired)
                         {
                             plan.take();
                         }
@@ -1927,7 +1815,7 @@ mod transport_tests {
             secret,
         }
     }
-    async fn read_test_control() -> Control {
+    pub(super) async fn read_test_control() -> Control {
         let c = Control::new();
         c.inner.lock().await.session = Some(Session {
             generation: 0,

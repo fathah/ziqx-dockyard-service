@@ -29,6 +29,18 @@ sudo install -o root -g root -m 0755 dockyardctl-linux-amd64 /usr/local/bin/dock
 
 Then follow [installation and credentials](INSTALL.md). The daemon requires Linux/root, Docker Compose, Caddy and private policy/credentials before it can start. The downloaded operator client runs as a regular user with its authorized credentials.
 
+## Desktop 0.1.24
+
+- VPS setup uploads large files in chunks and resumes at a verified byte offset. **Setup log** shows the filename, progress, and any transfer error. Pending installations from previous builds can resume with the same saved credentials and matching bundled server binaries.
+
+## Desktop 0.1.23
+
+- **Connect and inspect** now shows the OS, CPU architecture and SSH user ID when a VPS fails a compatibility check. SSH welcome messages no longer prevent a supported VPS from reaching the installation review.
+
+## Desktop 0.1.22
+
+- **Manage Servers → Add server** sets up another Ubuntu VPS over SSH. Its credentials and recovery receipt are saved separately. After verification it appears in Migration while the original server stays active. The bundled VPS software is 0.7.49.
+
 ## 0.7.49 · Desktop 0.1.21 — unreleased
 
 - PostgreSQL migration refreshes its Docker inventory if a container exits during inspection. The helper closes its SQL sessions on interrupted transfers so PostgreSQL can promptly release locks and roll back pending transactions.

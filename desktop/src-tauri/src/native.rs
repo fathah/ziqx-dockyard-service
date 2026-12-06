@@ -98,9 +98,6 @@ pub fn enrollment_exists() -> Result<bool, String> {
         Err(_) => Err("Cannot check saved enrollment".into()),
     }
 }
-pub fn load() -> Result<Zeroizing<Vec<u8>>, String> {
-    load_optional()?.ok_or("No saved enrollment".into())
-}
 pub fn load_optional() -> Result<Option<Zeroizing<Vec<u8>>>, String> {
     credential_load(SERVICE, ACCOUNT)
 }

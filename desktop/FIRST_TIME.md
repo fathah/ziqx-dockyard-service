@@ -1,5 +1,7 @@
 # First-time Ubuntu setup from your Mac
 
+If this Mac already manages a server, open **Server details → Manage Servers → Add server**. Enter the new VPS’s IP and SSH port. The wizard creates a separate enrollment and keeps your current server active. An interrupted installation has a **Resume setup** button beside that VPS in Manage Servers.
+
 Open the native Mac app and choose **Set up Dockyard on your server**. The first screen offers large **Resume setup** and **Start over** choices. Resume continues the saved installation directly. Start over resets the questions and keeps any saved server installation available; it does not remove server files or replace saved credentials. Choose **Start over** for the Ubuntu and connection questions. Choose Ubuntu, enter its IP, SSH port (normally 22), and a connection name. Touch ID authorizes setup. Compare the displayed SHA-256 SSH fingerprint with a trusted provider console or an already trusted SSH connection before accepting it. On the server console, `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub -E sha256` shows the Ed25519 fingerprint; check the matching host-key type if your server negotiates a different key. An unverified first fingerprint is trust on first use, not independent server authentication.
 
 During setup, the root password is entered into a native `NSSecureTextField`; it never reaches the React interface, command line, saved files, or Keychain. Root SSH password access must already be allowed by your server. Dockyard does not enable root password login or bypass your SSH policy. A working Touch ID sensor and enrolled fingerprint are required.
@@ -42,6 +44,8 @@ The private server staging directory is `/var/lib/dockyard-desktop-setup/<instal
 Once complete, the VPS service runs independently of the Mac. Check it with `sudo systemctl status dockyard` and `sudo journalctl -u dockyard`. The installer does not configure backups, certificate renewal, automatic binary upgrades, existing-project lifecycle adoption, or broad Docker cleanup. Generated leaf certificates expire after 90 days; plan an explicit certificate/key rotation before expiry. Wizard CA signing keys are discarded after issuing the initial certificates; a rotation needs newly provisioned trust material and a matching enrollment/server policy update.
 
 ## Understanding setup errors
+
+During **Upload and verify installation files**, open **Setup log** for file progress. A transfer error includes the operation, filename, byte position and any reason SSH or SFTP reported. **Copy log** copies the diagnostic history. Reopen the same pending server and choose **Resume setup** to continue. Dockyard checks a partial file against the saved installation before sending the remaining bytes. The log for an unfinished setup is kept on this Mac and cleared after successful setup.
 
 The desktop shows a plain-language reason, the affected server path when known, and the next step. Permission issues include a copyable command to run in the VPS terminal; the desktop never runs these corrective commands automatically. For example, `/etc/caddy` owned by another user shows `sudo chown root /etc/caddy`. This changes only that folder’s owner, retaining its group and contents. No recursive ownership changes are suggested for project or volume data.
 

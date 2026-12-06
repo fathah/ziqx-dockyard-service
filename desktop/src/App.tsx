@@ -438,6 +438,7 @@ function App() {
   const [sessionLoadFailed, setSessionLoadFailed] = useState(false);
   const [hasEnrollment, setHasEnrollment] = useState(false);
   const [savedServers, setSavedServers] = useState<SavedServer[]>([]);
+  const readyServers = savedServers.filter((server) => !server.setup_id);
   const [savedServerError, setSavedServerError] = useState("");
   const [lockedServers, setLockedServers] = useState<SavedServer[] | null>(null);
   const [switching, setSwitching] = useState(false);
@@ -471,8 +472,10 @@ function App() {
       !authBusy &&
       !!session.profile?.server_ip,
   );
-  const [setupOpen, setSetupOpen] = useState(false);
-  const closeSetup = useCallback(() => setSetupOpen(false), []);
+  const [setupDialog, setSetupDialog] = useState<{
+    serverAccount?: string;
+    pending?: SavedServer;
+  } | null>(null);
   const [updated, setUpdated] = useState<string>();
   const epoch = useRef(0);
   const unlocked = useRef(false);
@@ -504,7 +507,7 @@ function App() {
     setUpdated(undefined);
     setLoading(false);
     setJobsReady(false);
-    setSetupOpen(false);
+    setSetupDialog(null);
     setError("");
   }, []);
   // Locking keeps the workspace mounted behind the lock overlay.
@@ -512,6 +515,7 @@ function App() {
     epoch.current++;
     unlocked.current = false;
     setSession((s) => ({ ...s, unlocked: false, stay_until: null }));
+    setSetupDialog(null);
     setLockedServers(null);
     setLoading(false);
   }, []);
@@ -657,12 +661,16 @@ function App() {
   useEffect(() => {
     if (api.native && session.unlocked && !preview) void reloadServers();
   }, [activeServer, preview, reloadServers, session.unlocked]);
+  const closeSetup = useCallback(() => {
+    setSetupDialog(null);
+    if (unlocked.current) void reloadServers();
+  }, [reloadServers]);
 
   async function revealServers() {
     setAuthBusy(true);
     setError("");
     try {
-      setLockedServers(await api.savedServers(true));
+      setLockedServers((await api.savedServers(true)).filter((server) => !server.setup_id));
     } catch (cause) {
       report(cause);
     } finally {
@@ -898,7 +906,7 @@ function App() {
             <div className="brand">
               <Brand />
             </div>
-            {session.unlocked && !preview && savedServers.length > 1 && (
+            {session.unlocked && !preview && readyServers.length > 1 && (
               <label className="workspace-server">
                 {switching ? "Switching server…" : "Server"}
                 <select
@@ -906,7 +914,7 @@ function App() {
                   onChange={(event) => void switchServer(event.currentTarget.value)}
                   disabled={authBusy}
                 >
-                  {savedServers.map(({ id, profile }) => (
+                  {readyServers.map(({ id, profile }) => (
                     <option key={id} value={id}>
                       {profile.name} · {profile.server_ip || profile.server_id}
                     </option>
@@ -1088,7 +1096,7 @@ function App() {
                   reloadServers={reloadServers}
                   switchServer={(id) => void switchServer(id)}
                   authenticate={authenticate}
-                  setup={() => setSetupOpen(true)}
+                  setup={(pending) => setSetupDialog({ serverAccount: activeServer ?? undefined, pending })}
                   explore={() => setPreview(true)}
                   openOperations={() => {
                     setSelected(null);
@@ -1121,7 +1129,7 @@ function App() {
                 <Connect
                   busy={authBusy}
                   authenticate={authenticate}
-                  setup={() => setSetupOpen(true)}
+                  setup={() => setSetupDialog({})}
                   explore={() => setPreview(true)}
                 />
               ) : page === "terminal" ? null : project ? (
@@ -1278,16 +1286,23 @@ function App() {
               report={report}
             />
           )}
-          {setupOpen && (
+          {setupDialog && (
             <SetupWizard
+              serverAccount={setupDialog.serverAccount}
+              pending={setupDialog.pending}
               close={closeSetup}
               ready={(s) => {
+                if ("added_server" in s) {
+                  closeSetup();
+                  if (unlocked.current) toast.success("Server added. You can select it in Migration.");
+                  return;
+                }
                 epoch.current++;
                 unlocked.current = true;
                 setSession(s);
                 setHasEnrollment(true);
                 setPreview(false);
-                setSetupOpen(false);
+                setSetupDialog(null);
                 setPage("projects");
                 toast.success(
                   "Dockyard is running on your VPS. Your server IP and connection are saved in Keychain.",
@@ -3415,7 +3430,7 @@ function Security({
   reloadServers: () => Promise<void>;
   switchServer: (id: string) => void;
   authenticate: (m: "enroll" | "unlock") => void;
-  setup: () => void;
+  setup: (pending?: SavedServer) => void;
   explore: () => void;
   forget: () => void;
   openOperations: () => void;
@@ -3495,7 +3510,7 @@ function Security({
                   type="button"
                   className="button primary"
                   disabled={busy}
-                  onClick={setup}
+                  onClick={() => setup()}
                 >
                   <Server size={15} />
                   Set up your server
@@ -3547,7 +3562,7 @@ function Security({
           </section>
         }
         servers={
-          native && unlocked ? (
+          native && unlocked && activeServer ? (
             <ServerManager
               servers={savedServers}
               active={activeServer}
@@ -3555,6 +3570,7 @@ function Security({
               error={savedServerError}
               reload={reloadServers}
               select={switchServer}
+              setup={setup}
             />
           ) : (
             <section className="panel">

@@ -13,7 +13,7 @@ use rcgen::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use ssh2::{OpenFlags, OpenType, Session as SshSession};
+use ssh2::Session as SshSession;
 use std::{
     collections::BTreeMap,
     io::{Read, Write},
@@ -28,14 +28,103 @@ use std::{
 use tauri::{Emitter, Manager};
 use zeroize::{Zeroize, Zeroizing};
 
+#[path = "setup_upload.rs"]
+mod upload;
+
 const PROBE: &str = r#"set -eu
-. /etc/os-release
-printf '%s\n' "$ID" "$VERSION_ID" "$(uname -m)" "$(id -u)"
-if test -e /etc/dockyard/config.json; then echo configured; else echo fresh; fi
-if command -v docker >/dev/null; then echo docker; else echo no-docker; fi
-if command -v caddy >/dev/null; then echo caddy; else echo no-caddy; fi
-if command -v python3 >/dev/null; then echo python; else echo no-python; fi
+ID=
+VERSION_ID=
+if test -r /etc/os-release; then . /etc/os-release; fi
+arch=$(uname -m) || arch=
+uid=$(id -u) || uid=
+config=fresh
+if test -e /etc/dockyard/config.json || test -L /etc/dockyard/config.json; then config=configured; fi
+available() { if command -v "$1" >/dev/null 2>&1; then printf yes; else printf no; fi; }
+printf '\nDOCKYARD_SETUP_V1\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "$ID" "$VERSION_ID" "$arch" "$uid" "$config" "$(available docker)" "$(available caddy)" "$(available python3)"
 "#;
+
+struct Inspection<'a> {
+    version: &'a str,
+    docker: bool,
+    caddy: bool,
+    python: bool,
+}
+
+fn inspect_output(output: &str) -> Result<Inspection<'_>, String> {
+    const UNREADABLE: &str = "SSH connected, but Dockyard could not read a complete system report. Select Connect and inspect to try again.";
+    // Login scripts may also write to stdout. Only accept one complete probe record.
+    let mut records = output
+        .lines()
+        .filter_map(|line| line.strip_prefix("DOCKYARD_SETUP_V1\t"));
+    let fields: Vec<_> = records.next().ok_or(UNREADABLE)?.split('\t').collect();
+    let &[os, version, arch, uid, config, docker, caddy, python] = fields.as_slice() else {
+        return Err(UNREADABLE.into());
+    };
+    if records.next().is_some()
+        || !matches!(config, "fresh" | "configured")
+        || ![docker, caddy, python]
+            .iter()
+            .all(|v| matches!(*v, "yes" | "no"))
+    {
+        return Err(UNREADABLE.into());
+    }
+
+    let mut requirements = Vec::new();
+    if os != "ubuntu" || !matches!(version, "22.04" | "24.04") {
+        requirements.push("Setup requires Ubuntu 22.04 or 24.04.");
+    }
+    if arch != "x86_64" {
+        requirements.push("The bundled server software requires an x86-64 (AMD64) CPU.");
+    }
+    if uid != "0" {
+        requirements.push("The SSH session must run as root (user ID 0).");
+    }
+    if !requirements.is_empty() {
+        let label = |value: &str| {
+            if !value.is_empty()
+                && value.len() <= 48
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+            {
+                value.to_owned()
+            } else {
+                "unknown".into()
+            }
+        };
+        let os = match os {
+            "ubuntu" => "Ubuntu".into(),
+            "debian" => "Debian".into(),
+            other => label(other),
+        };
+        return Err(crate::setup_error::advice(
+            "Check the new VPS configuration",
+            format!(
+                "SSH reported {os} {} on {} with user ID {}.",
+                label(version),
+                label(arch),
+                label(uid)
+            ),
+            &requirements.join(" "),
+            None,
+            "",
+        ));
+    }
+    if config == "configured" {
+        return Err(
+            "Dockyard is already configured on this VPS. Choose Import enrollment file to add it."
+                .into(),
+        );
+    }
+    Ok(Inspection {
+        version,
+        docker: docker == "yes",
+        caddy: caddy == "yes",
+        python: python == "yes",
+    })
+}
+
 pub const PHASES: &[&str] = &[
     "preflight",
     "verify",
@@ -246,7 +335,9 @@ fn root_connect(
     let password = native::root_credential(app, format!("{ip}:{port}"), &account, false)?;
     if session.userauth_password("root", &password).is_err() || !session.authenticated() {
         native::terminal_invalidate(&account);
-        return Err("Root SSH authentication failed. Try again to enter the current password.".into());
+        return Err(
+            "Root SSH authentication failed. Try again to enter the current password.".into(),
+        );
     }
     native::terminal_remember_for_run(&account, password.as_bytes())?;
     Ok((session, pin))
@@ -310,21 +401,8 @@ pub fn inspect(app: &tauri::AppHandle, request: Request) -> Result<Plan, String>
     request.validate()?;
     let (session, host) = root_connect(app, &request.server_ip, request.ssh_port, None)?;
     let output = exec(&session, PROBE)?;
-    let lines: Vec<_> = output.lines().collect();
-    if lines.len() != 8
-        || lines[0] != "ubuntu"
-        || !matches!(lines[1], "22.04" | "24.04")
-        || lines[2] != "x86_64"
-        || lines[3] != "0"
-    {
-        return Err(
-            "Setup currently supports Ubuntu 22.04/24.04 on x86-64 with root SSH access".into(),
-        );
-    }
-    if lines[4] != "fresh" {
-        return Err("Dockyard is already configured. Import an enrollment instead; setup will not overwrite it".into());
-    }
-    preflight(&session, lines[6] == "caddy")?;
+    let inspection = inspect_output(&output)?;
+    preflight(&session, inspection.caddy)?;
     let policy = if request.import_policy {
         let path = native::with_prompt(|| {
             rfd::FileDialog::new()
@@ -383,10 +461,10 @@ pub fn inspect(app: &tauri::AppHandle, request: Request) -> Result<Plan, String>
         session,
         request,
         host,
-        version: lines[1].into(),
-        docker: lines[5] == "docker",
-        caddy: lines[6] == "caddy",
-        python: lines[7] == "python",
+        version: inspection.version.into(),
+        docker: inspection.docker,
+        caddy: inspection.caddy,
+        python: inspection.python,
         policy,
         id: uuid::Uuid::new_v4().simple().to_string(),
         created: Instant::now(),
@@ -448,11 +526,21 @@ fn random_secret() -> String {
     s
 }
 
-pub fn material(app: &tauri::AppHandle, plan: &Plan) -> Result<(Enrollment, Receipt), String> {
-    material_with_binaries(plan, binary(app, "dockyard")?, binary(app, "dockyardctl")?)
+pub fn material(
+    app: &tauri::AppHandle,
+    plan: &Plan,
+    server_id: &str,
+) -> Result<(Enrollment, Receipt), String> {
+    material_with_binaries(
+        plan,
+        server_id,
+        binary(app, "dockyard")?,
+        binary(app, "dockyardctl")?,
+    )
 }
 fn material_with_binaries(
     plan: &Plan,
+    server_id: &str,
     agent: Vec<u8>,
     ctl: Vec<u8>,
 ) -> Result<(Enrollment, Receipt), String> {
@@ -496,7 +584,7 @@ fn material_with_binaries(
     let enrollment = Enrollment {
         name: plan.request.name.clone(),
         origin: "https://127.0.0.1:9123".into(),
-        server_id: "vps-01".into(),
+        server_id: server_id.into(),
         key_id: "desktop-01".into(),
         actor_id: "mac-owner".into(),
         server_ca_pem: server_ca.pem(),
@@ -515,6 +603,7 @@ fn material_with_binaries(
         serde_json::from_str(include_str!("../../../deploy/config.example.json"))
             .map_err(|_| "Bundled policy invalid")?;
     config.as_object_mut().unwrap().remove("cloudflare");
+    config["server_id"] = json!(enrollment.server_id);
     if let Some(policy) = &plan.policy {
         for (k, v) in policy.as_object().unwrap() {
             config[k] = v.clone();
@@ -584,7 +673,10 @@ pub fn apply(
     python: bool,
 ) -> Result<(), String> {
     receipt.validate()?;
-    let _ = app.emit("setup-progress", json!({"phase":"preflight"}));
+    let _ = app.emit(
+        "setup-progress",
+        json!({"id":receipt.id,"phase":"preflight"}),
+    );
     preflight(session, false)?;
     let stage = receipt.stage();
     let sftp = session
@@ -598,69 +690,35 @@ pub fn apply(
         }
     }
     exec(session,&format!("test ! -L /var/lib/dockyard-desktop-setup && install -d -o root -g root -m 0700 /var/lib/dockyard-desktop-setup && test ! -L {stage} && install -d -o root -g root -m 0700 {stage}"))?;
-    let sftp = session
-        .sftp()
-        .map_err(|_| "Cannot open the secure upload channel")?;
-    let _ = app.emit("setup-progress", json!({"phase":"verify"}));
-    for f in receipt
-        .files
-        .iter()
-        .filter(|f| f.name != "manifest.json")
-        .chain(receipt.files.iter().filter(|f| f.name == "manifest.json"))
-    {
-        let data = Zeroizing::new(if let Some(data) = &f.data {
-            STANDARD
-                .decode(data)
-                .map_err(|_| "Invalid saved setup material")?
+    drop(sftp);
+    let _ = app.emit("setup-progress", json!({"id":receipt.id,"phase":"verify"}));
+    let previous_timeout = session.timeout();
+    session.set_timeout(60_000);
+    let uploaded = upload::upload(
+        session,
+        receipt,
+        |name| binary(app, name),
+        |transfer| {
+            let _ = app.emit(
+                "setup-progress",
+                json!({"id":receipt.id,"phase":"verify","transfer":transfer}),
+            );
+        },
+    );
+    session.set_timeout(previous_timeout);
+    uploaded.map_err(|error| {
+        if error.starts_with("DOCKYARD_SETUP_ERROR:") {
+            error
         } else {
-            binary(app, &f.name)?
-        });
-        if hex::encode(Sha256::digest(&data)) != f.hash {
-            return Err("Installer resources changed since this setup began. Resume with the original app build".into());
-        }
-        let path = format!("{stage}/{}", f.name);
-        if let Ok(stat) = sftp.lstat(Path::new(&path)) {
-            crate::setup_error::check_stat(&path, &stat, false)?;
-            if stat.perm.is_none_or(|p| p & 0o077 != 0) {
-                return Err(crate::setup_error::path_error(
-                    "path_private",
-                    &path,
-                    "verify",
-                ));
-            }
-            let mut existing = Zeroizing::new(Vec::new());
-            sftp.open(Path::new(&path))
-                .map_err(|_| "Cannot verify setup file")?
-                .take((data.len() + 1) as u64)
-                .read_to_end(&mut existing)
-                .map_err(|_| "Cannot verify setup upload")?;
-            if *existing == *data {
-                continue;
-            }
-            // An interrupted upload can only be repaired before the manifest commits the kit.
-            if sftp
-                .stat(Path::new(&format!("{stage}/manifest.json")))
-                .is_ok()
-            {
-                return Err(
-                    "Staged setup differs from its saved receipt; inspect it on the server".into(),
-                );
-            }
-            sftp.unlink(Path::new(&path))
-                .map_err(|_| "Cannot repair incomplete setup upload")?;
-        }
-        let mut file = sftp
-            .open_mode(
-                Path::new(&path),
-                OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUSIVE,
-                0o600,
-                OpenType::File,
+            crate::setup_error::advice(
+                "Setup file transfer stopped",
+                error,
+                "Use the same pending server when resuming setup.",
+                None,
+                "verify",
             )
-            .map_err(|_| "Cannot create private setup file")?;
-        file.write_all(&data)
-            .map_err(|_| "Setup upload interrupted. Resume this setup; do not create another")?;
-        file.fsync().map_err(|_| "Cannot persist setup upload")?;
-    }
+        }
+    })?;
     if !python {
         session.set_timeout(600000);
         exec(session,"if ! command -v python3 >/dev/null; then DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null 2>&1 && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3 >/dev/null 2>&1; fi")?;
@@ -692,7 +750,7 @@ pub fn apply(
                 while let Some(end)=pending.iter().position(|b| *b==b'\n') {
                     let line=String::from_utf8_lossy(&pending[..end]).trim().to_string(); pending.drain(..=end);
                     if let Some(stage)=line.strip_prefix("DOCKYARD_STAGE:") {
-                        if PHASES.contains(&stage) { phase=stage.into(); let _=app.emit("setup-progress",json!({"phase":stage})); complete|=stage=="complete"; }
+                        if PHASES.contains(&stage) { phase=stage.into(); let _=app.emit("setup-progress",json!({"id":receipt.id,"phase":stage})); complete|=stage=="complete"; }
                     } else if let Some(error) = crate::setup_error::installer_line(&line, &phase) {
                         failure = Some(error);
                     }
@@ -863,6 +921,75 @@ fn forward(mut tcp: TcpStream, ssh: &SshIdentity, stop: &AtomicBool) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ssh2::{OpenFlags, OpenType};
+
+    const FRESH: &str = "DOCKYARD_SETUP_V1\tubuntu\t24.04\tx86_64\t0\tfresh\tyes\tno\tyes";
+
+    #[test]
+    fn system_inspection_accepts_supported_releases_with_ssh_banners() {
+        for version in ["22.04", "24.04"] {
+            let record = FRESH.replace("24.04", version);
+            let output = format!("Provider login message\r\n\r\n{record}\r\nLast login message\n");
+            let inspected = inspect_output(&output).unwrap();
+            assert_eq!(inspected.version, version);
+            assert!(inspected.docker && inspected.python);
+            assert!(!inspected.caddy);
+        }
+    }
+
+    #[test]
+    fn system_inspection_reports_detected_values_and_only_failed_requirements() {
+        for (platform, os_issue, cpu_issue, uid_issue) in [
+            ("ubuntu\t26.04\tx86_64\t0", true, false, false),
+            ("debian\t12\taarch64\t0", true, true, false),
+            ("ubuntu\t24.04\taarch64\t0", false, true, false),
+            ("ubuntu\t22.04\tx86_64\t1001", false, false, true),
+            ("\t\tx86_64\t0", true, false, false),
+        ] {
+            let record = format!("DOCKYARD_SETUP_V1\t{platform}\tfresh\tno\tno\tno");
+            let error = inspect_output(&record).err().unwrap();
+            let advice: Value =
+                serde_json::from_str(error.strip_prefix("DOCKYARD_SETUP_ERROR:").unwrap()).unwrap();
+            let message = advice["message"].as_str().unwrap();
+            for field in platform.split('\t') {
+                assert!(message.to_ascii_lowercase().contains(if field.is_empty() {
+                    "unknown"
+                } else {
+                    field
+                }));
+            }
+            let action = advice["action"].as_str().unwrap();
+            assert_eq!(action.contains("Ubuntu"), os_issue);
+            assert_eq!(action.contains("CPU"), cpu_issue);
+            assert_eq!(action.contains("root"), uid_issue);
+            assert!(advice["command"].is_null());
+        }
+    }
+
+    #[test]
+    fn system_inspection_rejects_incomplete_or_ambiguous_records_and_existing_setups() {
+        for output in [
+            "SSH banner only".into(),
+            format!("{FRESH}\n{FRESH}"),
+            FRESH.trim_end_matches("\tyes").to_owned(),
+            FRESH.replace("fresh", "unchecked"),
+            FRESH.replace("\tno\t", "\tmaybe\t"),
+        ] {
+            assert!(inspect_output(&output)
+                .err()
+                .unwrap()
+                .contains("complete system report"));
+        }
+        assert!(inspect_output(&FRESH.replace("fresh", "configured"))
+            .err()
+            .unwrap()
+            .contains("Import enrollment file"));
+        let unsafe_field = FRESH.replace("24.04", "\x1b[31mremote message");
+        let error = inspect_output(&unsafe_field).err().unwrap();
+        assert!(error.contains("unknown"));
+        assert!(!error.contains("remote message"));
+    }
+
     fn test_plan() -> Plan {
         Plan {
             session: SshSession::new().unwrap(),
@@ -885,7 +1012,9 @@ mod tests {
     }
     #[test]
     fn generated_kit_matches_saved_enrollment_and_survives_restart() {
-        let (e, r) = material_with_binaries(&test_plan(), vec![1], vec![2]).unwrap();
+        let plan = test_plan();
+        let id = format!("vps-{}", plan.id);
+        let (e, r) = material_with_binaries(&plan, &id, vec![1], vec![2]).unwrap();
         e.validate().unwrap();
         crate::tls::configuration(&e).unwrap();
         let bytes = Zeroizing::new(serde_json::to_vec(&r).unwrap());
@@ -911,6 +1040,8 @@ mod tests {
         );
         assert_ne!(file("fingerprint.key"), file("desktop.key"));
         let config: Value = serde_json::from_slice(&file("config.json")).unwrap();
+        assert_eq!(config["server_id"], id);
+        assert_eq!(e.server_id, id);
         assert_eq!(
             config["keys"][0]["scopes"],
             json!([
@@ -1026,11 +1157,39 @@ mod tests {
         session
             .userauth_password("root", "dockyard-fixture-only")
             .unwrap();
+        let probe = exec(&session, &format!("printf 'Provider welcome'; {PROBE}")).unwrap();
+        let inspection = inspect_output(&probe).unwrap();
+        assert_eq!(inspection.version, "22.04");
+        assert!(inspection.caddy && inspection.python);
         // Missing future install directories are allowed, but existing ancestors are checked.
         preflight(&session, false).unwrap();
         // Validate the actual wizard credentials/root policy with the bundled Go agent.
-        // Docker is a protected placeholder here: -check never invokes containers.
-        exec(&session, "python3 -c 'from pathlib import Path; import os; [Path(p).mkdir(parents=True,exist_ok=True) for p in [\"/etc/dockyard/tls\",\"/etc/dockyard/docker\",\"/var/lib/dockyard\",\"/docker\",\"/etc/caddy/dockyard\"]]; Path(\"/usr/bin/docker\").write_text(\"fixture-check-only\"); Path(\"/etc/caddy/Caddyfile\").write_text(\"# fixture\\n\"); os.chmod(\"/usr/bin/docker\",0o755)' ").unwrap();
+        // The agent can read an empty Docker inventory in this container. No
+        // host Docker socket is mounted and every other Docker operation fails.
+        exec(&session, r#"set -eu
+umask 077
+mkdir -p /etc/dockyard/tls /etc/dockyard/docker /var/lib/dockyard /docker /etc/caddy/dockyard /run/caddy
+cat > /usr/bin/docker <<'DOCKER'
+#!/bin/sh
+case "$1 $2 $3" in
+  "compose version --short") echo 2.30.0 ;;
+  "ps --all --no-trunc") exit 0 ;;
+  *) exit 1 ;;
+esac
+DOCKER
+chmod 755 /usr/bin/docker
+id -u caddy >/dev/null 2>&1 || useradd --system --no-create-home caddy
+cat > /etc/caddy/Caddyfile <<'CADDY'
+{
+    admin unix//run/caddy/admin.sock|0600
+    auto_https off
+}
+http://127.0.0.1:9080 {
+    respond "fixture"
+}
+CADDY
+/usr/bin/caddy start --config /etc/caddy/Caddyfile >/tmp/dockyard-fixture-caddy.log 2>&1
+"#).unwrap();
         preflight(&session, true).unwrap();
         exec(&session, "chown 1234 /etc/caddy").unwrap();
         let error = preflight(&session, true).unwrap_err();
@@ -1051,7 +1210,14 @@ mod tests {
         let agent =
             std::fs::read(resource_root.join("dockyard")).expect("bundle server binaries first");
         let ctl = std::fs::read(resource_root.join("dockyardctl")).unwrap();
-        let (_, receipt) = material_with_binaries(&test_plan(), agent.clone(), ctl).unwrap();
+        let mut plan = test_plan();
+        plan.request.server_ip = "127.0.0.1".into();
+        plan.request.ssh_port = port;
+        plan.host = pin;
+        let destination_id = format!("vps-{}", plan.id);
+        let (enrollment, receipt) =
+            material_with_binaries(&plan, &destination_id, agent.clone(), ctl.clone()).unwrap();
+        upload::tests::verify_recovery(&session, &receipt, &agent, &ctl);
         let sftp = session.sftp().unwrap();
         for (source, destination) in [
             ("server.crt", "/etc/dockyard/tls/server.crt"),
@@ -1098,27 +1264,18 @@ mod tests {
             "generated fixture policy: {check_output}"
         );
         drop(sftp);
-        let key = ssh_key::PrivateKey::random(
-            &mut ssh_key::rand_core::OsRng,
-            ssh_key::Algorithm::Ed25519,
-        )
-        .unwrap();
-        let public = key.public_key().to_openssh().unwrap();
+        let public = receipt.files.iter().find(|f| f.name == "ssh.pub").unwrap();
+        let public = STANDARD.decode(public.data.as_ref().unwrap()).unwrap();
         let mut ch = session.channel_session().unwrap();
         ch.exec("python3 -c 'import os,sys; p=\"/var/lib/dockyard-link/.ssh/authorized_keys\"; data=sys.stdin.read(); f=open(p,\"w\"); f.write(\"restrict,port-forwarding,permitopen=\\\"127.0.0.1:9123\\\" \"+data+\"\\n\"); f.close(); os.chmod(p,0o644)'").unwrap();
-        ch.write_all(public.as_bytes()).unwrap();
+        ch.write_all(&public).unwrap();
         ch.send_eof().unwrap();
         let mut upload_output = String::new();
         ch.read_to_string(&mut upload_output).unwrap();
         ch.wait_close().unwrap();
         assert_eq!(ch.exit_status().unwrap(), 0);
-        let ssh = SshIdentity {
-            server_ip: "127.0.0.1".into(),
-            port,
-            host_sha256: pin,
-            private_key: key.to_openssh(ssh_key::LineEnding::LF).unwrap().to_string(),
-        };
-        let connected = connector(&ssh).unwrap();
+        let ssh = enrollment.ssh.as_ref().unwrap();
+        let connected = connector(ssh).unwrap();
         assert!(
             connected
                 .channel_direct_tcpip("127.0.0.1", 22, None)
@@ -1132,7 +1289,7 @@ mod tests {
         shell.wait_close().unwrap();
         assert_ne!(shell.exit_status().unwrap(), 0);
         assert!(!output.contains("uid="));
-        let t = tunnel(&ssh).unwrap();
+        let t = tunnel(ssh).unwrap();
         for _ in 0..2 {
             let mut tcp = TcpStream::connect(t.origin.strip_prefix("https://").unwrap()).unwrap();
             tcp.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
@@ -1152,6 +1309,41 @@ mod tests {
             TcpStream::connect(address.strip_prefix("https://").unwrap()).is_err(),
             "locking removes the loopback listener"
         );
+        // Give the fixture echo port to the packaged agent. Verify the generated
+        // identity against the actual destination API using the desktop transport.
+        exec(&session, r#"python3 -c 'import os, signal; from pathlib import Path; pid=next(p.parent.name for p in Path("/proc").glob("[0-9]*/cmdline") if p.read_bytes().split(b"\0")[:2]==[b"python3",b"/fixture/echo.py"]); os.kill(int(pid),signal.SIGTERM)'"#).unwrap();
+        let mut daemon = session.channel_session().unwrap();
+        daemon
+            .exec("exec /usr/local/bin/dockyard -config /etc/dockyard/config.json > /tmp/dockyard-fixture-agent.log 2>&1")
+            .unwrap();
+        let account = enrollment.server_certificate_sha256.clone();
+        tauri::async_runtime::block_on(async {
+            let connection = crate::make_session(crate::servers::fresh(enrollment), 0, account)
+                .await
+                .unwrap();
+            let mut list = Err(String::new());
+            for _ in 0..50 {
+                let projects = crate::read_op(&crate::Read::Projects {}).unwrap();
+                list = crate::send(&connection, &projects).await;
+                if list.is_ok() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            let list = list.unwrap_or_else(|e| {
+                panic!(
+                    "Destination API failed: {e}. Fixture log: {:?}",
+                    exec(&session, "cat /tmp/dockyard-fixture-agent.log")
+                )
+            });
+            assert_eq!(list["projects"], json!([]));
+            let op = crate::read_op(&crate::Read::MigrationDestination {
+                folder: "fixture".into(),
+            })
+            .unwrap();
+            let target = crate::send(&connection, &op).await.unwrap();
+            assert_eq!(target["server_id"], destination_id);
+        });
         drop(guard);
     }
 }

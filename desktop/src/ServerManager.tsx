@@ -11,6 +11,7 @@ export default function ServerManager({
   error,
   reload,
   select,
+  setup,
 }: {
   servers: SavedServer[];
   active: string | null | undefined;
@@ -18,6 +19,7 @@ export default function ServerManager({
   error: string;
   reload: () => Promise<void>;
   select: (id: string) => void;
+  setup: (pending?: SavedServer) => void;
 }) {
   const [working, setWorking] = useState(false);
   const [actionError, setActionError] = useState("");
@@ -39,58 +41,79 @@ export default function ServerManager({
     <section className="panel">
       <div className="section-heading">
         <h2>Manage Servers</h2>
-        <Button
-          type="button"
-          className="button primary"
-          disabled={busy || working}
-          onClick={() => void change(api.addServer)}
-        >
-          <Plus size={16} /> Add server
-        </Button>
+        <div className="controls">
+          <Button
+            type="button"
+            className="button"
+            disabled={busy || working}
+            onClick={() => void change(api.addServer)}
+          >
+            Import enrollment file
+          </Button>
+          <Button
+            type="button"
+            className="button primary"
+            disabled={busy || working}
+            onClick={() => setup()}
+          >
+            <Plus size={16} /> Add server
+          </Button>
+        </div>
       </div>
-      <p className="muted">Import an enrollment from a VPS running Dockyard.</p>
       {(actionError || error) && (
         <p className="alert error" role="alert">
           {actionError || error}
         </p>
       )}
       <ul className="saved-server-list">
-        {servers.map(({ id, profile }) => (
-          <li key={id}>
-            <Server size={18} aria-hidden="true" />
-            <div>
-              <strong>{profile.name}</strong>
-              <p className="muted">
-                {profile.server_ip
-                  ? `${profile.server_ip}:${profile.ssh_port}`
-                  : profile.origin}
-              </p>
-            </div>
-            {id === active ? (
-              <span className="muted">Current server</span>
-            ) : (
-              <div className="controls">
+        {servers.map((server) => {
+          const { id, profile, setup_id } = server;
+          return (
+            <li key={id}>
+              <Server size={18} aria-hidden="true" />
+              <div>
+                <strong>{profile.name}</strong>
+                <p className="muted">
+                  {profile.server_ip
+                    ? `${profile.server_ip}:${profile.ssh_port}`
+                    : profile.origin}
+                </p>
+              </div>
+              {id === active ? (
+                <span className="muted">Current server</span>
+              ) : setup_id ? (
                 <Button
                   type="button"
                   className="button small"
                   disabled={busy || working}
-                  onClick={() => select(id)}
+                  onClick={() => setup(server)}
                 >
-                  Switch
+                  Resume setup
                 </Button>
-                <Button
-                  type="button"
-                  className="text-button danger-text"
-                  disabled={busy || working}
-                  onClick={() => void change(() => api.removeServer(id))}
-                  aria-label={`Remove ${profile.name} from this Mac`}
-                >
-                  Remove
-                </Button>
-              </div>
-            )}
-          </li>
-        ))}
+              ) : (
+                <div className="controls">
+                  <Button
+                    type="button"
+                    className="button small"
+                    disabled={busy || working}
+                    onClick={() => select(id)}
+                  >
+                    Switch
+                  </Button>
+                  <Button
+                    type="button"
+                    className="text-button danger-text"
+                    disabled={busy || working}
+                    onClick={() => void change(() => api.removeServer(id))}
+                    aria-label={`Remove ${profile.name} from this Mac`}
+                  >
+                    Remove
+                  </Button>
+                </div>
+              )}
+            </li>
+          );
+        })}
       </ul>
     </section>
   );
