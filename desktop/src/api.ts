@@ -1,11 +1,17 @@
-import { invoke, isTauri } from "@tauri-apps/api/core";
-import type { Read, Session, Pending, Profile, SetupPreview } from "./types";
+import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
+import type { Read, Session, Pending, SavedServer, SetupPreview } from "./types";
 export const native = isTauri();
 export const sessionInfo = () => invoke<Session>("session_info");
 export const unlock = (stay = false) => invoke<Session>("unlock", { stay });
 export const enroll = () => invoke<Session>("enroll");
 export const lock = () => invoke<void>("lock_session");
 export const forget = () => invoke<void>("forget_device");
+export const savedServers = (revealLocked = false) =>
+  invoke<SavedServer[]>("server_list", { revealLocked });
+export const addServer = () => invoke<void>("server_add");
+export const switchServer = (id: string) =>
+  invoke<Session>("server_switch", { id });
+export const removeServer = (id: string) => invoke<void>("server_remove", { id });
 type MigrationTarget = {
   project_id: string;
   app_id: string;
@@ -34,12 +40,81 @@ export type MigrationPreflight = {
     caddy_observed_at?: string;
   };
 };
-export const migrationDestination = () =>
-  invoke<Profile | null>("migration_destination");
-export const connectMigrationDestination = () =>
-  invoke<Profile>("migration_connect");
-export const migrationPreflight = (project: string, destinationPin: string) =>
-  invoke<MigrationPreflight>("migration_preflight", { project, destinationPin });
+export const migrationPreflight = (project: string, destinationId: string) =>
+  invoke<MigrationPreflight>("migration_preflight", { project, destinationId });
+export type MigratorSide = "source" | "destination";
+export type MigratorStatus = { server: string; state: "ready" | "setup_required" };
+export type MigrationReceipt = {
+  source: string; destination: string; project: string; service: string;
+  release: string; digest: string; files: string[];
+};
+export const migrationHelper = (serverAccount: string, destinationId: string, side: MigratorSide, install = false) =>
+  invoke<MigratorStatus>("migration_helper", { serverAccount, destinationId, side, install });
+export const migrationPrepare = (serverAccount: string, destinationId: string, project: string, service: string, release: string, verifyOnly = false) =>
+  invoke<MigrationReceipt>("migration_prepare", { serverAccount, destinationId, project, service, release, verifyOnly });
+export type VolumeSelection = {
+  serverAccount: string; destinationId: string; project: string; service: string; release: string;
+};
+export type MigrationVolume = {
+  name: string; targets: string[]; reason: string | null; token: string | null;
+};
+export type VolumeProgress = {
+  phase: "scan" | "transfer" | "source_verify" | "destination_verify"; bytes: number;
+};
+export type VolumeReceipt = {
+  source: string; destination: string; project: string; service: string; release: string;
+  name: string; staged: string; digest: string; entries: number; bytes: number;
+};
+export const migrationVolumePlan = (selection: VolumeSelection) =>
+  invoke<{ volumes: MigrationVolume[] }>("migration_volume_plan", { ...selection });
+export function migrationVolumeCopy(selection: VolumeSelection, token: string, verifyOnly: boolean, report: (p: VolumeProgress) => void) {
+  const onProgress = new Channel<VolumeProgress>();
+  onProgress.onmessage = report;
+  return invoke<VolumeReceipt>("migration_volume_copy", { ...selection, token, verifyOnly, onProgress });
+}
+export type DatabaseSelection = Pick<VolumeSelection, "serverAccount" | "destinationId" | "project">;
+export type DatabaseEndpoint = { id: string; name: string; kind: "docker" | "host"; compose: string; service: string; default_db: string };
+export type DatabaseTarget = DatabaseEndpoint & { cluster_id: string; problem: string };
+export type SourceDatabase = { name: string; token: string };
+export type DatabaseCatalog = { databases: SourceDatabase[]; recovery: boolean };
+type DatabaseContents = { tables: number; rows: number; large_objects: number; large_bytes: number; data_hash: string };
+export type DatabaseDump = DatabaseContents & {
+  source: string; destination: string; project: string; id: string; endpoint: string;
+  origin: string; database: string; captured: string; bytes: number; sha256: string;
+};
+export type DatabaseRestore = DatabaseContents & { database: string; digest: string; dump: string; endpoint: string; cluster_id: string };
+type DatabaseViews = { sources: DatabaseEndpoint[]; catalog: DatabaseCatalog; dumps: DatabaseDump[]; targets: DatabaseTarget[] };
+export const inspectDatabases = <V extends keyof DatabaseViews>(selection: DatabaseSelection, view: V, selector = "") =>
+  invoke<DatabaseViews[V]>("migration_database_inspect", { ...selection, view, selector });
+export function stageDatabase(selection: DatabaseSelection, endpoint: string, token: string, report: (p: VolumeProgress) => void) {
+  const onProgress = new Channel<VolumeProgress>();
+  onProgress.onmessage = report;
+  return invoke<DatabaseDump>("migration_database_dump", { ...selection, endpoint, token, onProgress });
+}
+export const restoreDatabase = (selection: DatabaseSelection, dump: string, target: DatabaseTarget, database: string) =>
+  invoke<DatabaseRestore>("migration_database_restore", { ...selection, dump, endpoint: target.id, cluster: target.cluster_id, database });
+export type SyncProgress = { phase: "compare" | "transfer" | "verify" | "recheck"; bytes: number };
+export type DatabaseSync = {
+  applied: DatabaseContents & { database: string; captured: string; snapshot: string; state: string; changed: number };
+  checked: { captured: string; snapshot: string }; caught_up: boolean; rounds: number;
+};
+export function syncDatabase(selection: DatabaseSelection, dump: string, target: DatabaseTarget, database: string, report: (progress: SyncProgress) => void) {
+  const onProgress = new Channel<SyncProgress>();
+  onProgress.onmessage = report;
+  return invoke<DatabaseSync>("migration_database_sync", { ...selection, dump, endpoint: target.id, cluster: target.cluster_id, database, onProgress });
+}
+export type BrowserTable = { oid: number; schema: string; name: string };
+export type BrowserColumn = { name: string; type: string; key: boolean };
+export type BrowserCell = { value: string | null; clipped: boolean };
+export type BrowserPage = {
+  table: BrowserTable; columns: BrowserColumn[]; offset: number; column_offset: number; total_columns: number;
+  rows: { version: string; cells: BrowserCell[] }[]; more: boolean;
+};
+type BrowserViews = { instances: DatabaseEndpoint[]; catalog: DatabaseCatalog; tables: BrowserTable[]; rows: BrowserPage; cell: { column: BrowserColumn; value: string | null; more: boolean } };
+export const browserHelper = (serverAccount: string, install = false) => invoke<MigratorStatus>("database_browser_helper", { serverAccount, install });
+export const browseDatabase = <V extends keyof BrowserViews>(serverAccount: string, view: V, endpoint = "", token = "", relation = 0, offset = 0, columnOffset = 0, rowVersion = "") =>
+  invoke<BrowserViews[V]>("database_browse", { serverAccount, view, endpoint, token, relation, offset, columnOffset, rowVersion });
+
 export const read = <T>(read: Read) => invoke<T>("read_api", { read });
 export type DomainHTTPSCheck = {
   state: string;
@@ -48,19 +123,19 @@ export type DomainHTTPSCheck = {
 };
 export const checkDomainHTTPS = (project: string, hostname: string) =>
   invoke<DomainHTTPSCheck>("check_domain_https", { project, hostname });
-export const mutate = (mutation: unknown) =>
-  invoke<{ job_id: string }>("mutate", { mutation });
+export const mutate = (mutation: unknown, serverAccount: string) =>
+  invoke<{ job_id: string }>("mutate", { mutation, serverAccount });
 export const reconcileJob = (job: string) =>
   invoke<{ status: string; error: string; warning?: string; project_state: string }>(
     "reconcile_job",
     { job },
   );
-export const resolvePending = () =>
+export const resolvePending = (serverAccount: string) =>
   invoke<{
     outcome: "none" | "not_sent" | "not_applied" | "applied";
     job_id?: string;
     status?: string;
-  }>("resolve_pending");
+  }>("resolve_pending", { serverAccount });
 export const readEnv = (project: string) =>
   invoke<{
     release_id: string;
@@ -76,7 +151,8 @@ export const saveDraft = (
     env_files?: Record<string, string>;
   },
 ) => invoke<{ saved: boolean }>("save_draft", { project, data });
-export const retry = () => invoke<{ job_id: string }>("retry_pending");
+export const retry = (serverAccount: string) =>
+  invoke<{ job_id: string }>("retry_pending", { serverAccount });
 export const pendingInfo = () => invoke<Pending>("pending_info");
 export const importCompose = () => invoke<string | null>("import_compose");
 export const importEnv = () => invoke<string | null>("import_env");

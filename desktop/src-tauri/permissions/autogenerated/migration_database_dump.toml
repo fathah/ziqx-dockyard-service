@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-migration-database-dump"
+description = "Enables the migration_database_dump command without any pre-configured scope."
+commands.allow = ["migration_database_dump"]
+
+[[permission]]
+identifier = "deny-migration-database-dump"
+description = "Denies the migration_database_dump command without any pre-configured scope."
+commands.deny = ["migration_database_dump"]

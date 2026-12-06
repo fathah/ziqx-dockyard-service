@@ -195,9 +195,11 @@ class UpdateTest(unittest.TestCase):
 
     def test_success_replaces_only_binaries_and_keeps_backup(self):
         running = True
+        calls = []
 
         def command(*args, **_kwargs):
             nonlocal running
+            calls.append(args)
             if args[:2] == ('systemctl', 'stop'):
                 running = False
             elif args[:2] == ('systemctl', 'start'):
@@ -207,6 +209,14 @@ class UpdateTest(unittest.TestCase):
         with mock.patch.object(update, 'run', side_effect=command), mock.patch.object(update, 'active', side_effect=lambda: running):
             result = update.main()
         self.assertEqual(result['status'], 'updated')
+        expected_calls = [
+            (str(self.stage / 'dockyard'), '-config', '/etc/dockyard/config.json', '-check'),
+            ('systemctl', 'stop', 'dockyard'),
+        ]
+        if (self.stage / 'dockyard.service').exists():
+            expected_calls.append(('systemctl', 'daemon-reload'))
+        expected_calls.append(('systemctl', 'start', 'dockyard'))
+        self.assertEqual(calls, expected_calls)
         for name in update.NAMES:
             self.assertEqual((self.bin / name).read_bytes(), ('new-' + name).encode())
             self.assertEqual((self.stage / 'backup' / name).read_bytes(), ('old-' + name).encode())

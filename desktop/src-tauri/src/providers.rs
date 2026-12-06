@@ -823,3 +823,6 @@ mod tests {
         assert_eq!(list.total, 120);
     }
 }
+
+#[path = "migration_dns.rs"]
+pub(crate) mod migration_dns;

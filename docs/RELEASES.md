@@ -10,7 +10,7 @@ Each successful commit produces a GitHub Release tagged `release-<full-commit-sh
 
 - `dockyard-linux-amd64` — privileged deployment daemon
 - `dockyardctl-linux-amd64` — backend/operator client
-- `dockyard-migrator-linux-amd64` — read-only migration preflight CLI
+- `dockyard-migrator-linux-amd64` — migration preflight, configuration, volumes and PostgreSQL data
 - `dockyard-ubuntu-amd64.tar.gz` — install bundle with the binaries, systemd unit, sample policy, Caddy include and documentation
 - `BUILD-INFO.txt` — source and build metadata
 - `SHA256SUMS` — checksums for all binaries, build metadata and the install bundle
@@ -28,6 +28,31 @@ sudo install -o root -g root -m 0755 dockyardctl-linux-amd64 /usr/local/bin/dock
 ```
 
 Then follow [installation and credentials](INSTALL.md). The daemon requires Linux/root, Docker Compose, Caddy and private policy/credentials before it can start. The downloaded operator client runs as a regular user with its authorized credentials.
+
+## 0.7.49 · Desktop 0.1.21 — unreleased
+
+- PostgreSQL migration refreshes its Docker inventory if a container exits during inspection. The helper closes its SQL sessions on interrupted transfers so PostgreSQL can promptly release locks and roll back pending transactions.
+- Desktop restores the SSH timeout after streaming so a subsequent database check can use the same connection reliably.
+- Local database rehearsals exercise committed writes during maintenance, a truncated final transfer, and reverse synchronization of writes accepted on the destination. The packaged Migration tab provides configuration and volume staging, PostgreSQL restore, and verified catch-up.
+
+## 0.7.48 · Desktop 0.1.20 — unreleased
+
+- **Server details → Databases** adds a read-only PostgreSQL browser for the active server. Browse schemas, tables, paginated rows and full cell values for Docker PostgreSQL and legacy local PostgreSQL.
+- **Migration → Final database sync** reconciles writes since the dump into the project's verified Compose restore and checks a fresh source snapshot for newer commits. Source traffic stays live. The UI reports the last checkpoint and whether another pass is needed.
+
+## 0.7.47 · Desktop 0.1.19 — unreleased
+
+- Select one logical database from a local VPS PostgreSQL cluster or a running Docker PostgreSQL service in **Server details → Migration**. A verified dump stays on the saved destination and can be selected again later.
+- Restore into the selected project’s existing Compose PostgreSQL service. The helper checks project, cluster, database identity, target availability, disk space and archive integrity before loading data. It verifies restored row values and large objects against the snapshot. Source writes after capture need a separate synchronization step before cutover.
+
+## 0.7.46 · Desktop 0.1.18 — unreleased
+
+- Copy and verify service-owned Docker volumes from **Server details → Migration**. Desktop shows excluded mounts, transfer progress and a receipt for each detached destination volume. The standalone migrator checks for source changes and rereads destination data. Shared PostgreSQL and traffic stay on the source.
+
+## 0.7.45 · Desktop 0.1.17 — unreleased
+
+- Save multiple server enrollments, switch between them, and select another saved server as the migration destination.
+- Check or install the standalone migrator on either VPS from Desktop. Stage a selected service’s Compose and environment files outside the destination’s live projects and compare their SHA-256 fingerprints. The source continues serving traffic. [Desktop migration workflow](../desktop/README.md#stage-a-service-on-another-server)
 
 ## 0.7.44 — unreleased
 

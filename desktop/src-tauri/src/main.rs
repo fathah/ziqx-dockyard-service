@@ -2,14 +2,16 @@
 #![allow(unexpected_cfgs)] // objc 0.2 macros predate rustc check-cfg.
 #[cfg(not(target_os = "macos"))]
 compile_error!("Dockyard Desktop currently requires macOS Keychain and LocalAuthentication");
-mod native;
-mod project_logos;
 mod auth_window;
 mod credential_cache;
 mod domain_https;
 mod migration;
+mod migration_prepare;
+mod native;
+mod project_logos;
 mod protocol;
 mod providers;
+mod servers;
 mod setup;
 mod setup_error;
 mod terminal;
@@ -61,6 +63,7 @@ fn unresolved(pending: &Option<Pending>) -> bool {
 }
 struct Session {
     generation: u64,
+    account: String,
     saved: Saved,
     client: reqwest::Client,
     secret: Zeroizing<Vec<u8>>,
@@ -162,6 +165,7 @@ struct Control {
     inner: Arc<Mutex<Inner>>,
     read_gate: Arc<Semaphore>,
     native_gate: Arc<Mutex<()>>,
+    server_gate: Arc<Mutex<()>>,
     provider_gate: Arc<Mutex<()>>,
     setup: Arc<Mutex<Option<setup::Plan>>>,
     away: Arc<SyncMutex<AwayTimer>>,
@@ -181,6 +185,7 @@ impl Control {
             // available for commands, which remain serialized by `inner`.
             read_gate: Arc::new(Semaphore::new(3)),
             native_gate: Arc::new(Mutex::new(())),
+            server_gate: Arc::new(Mutex::new(())),
             provider_gate: Arc::new(Mutex::new(())),
             setup: Arc::new(Mutex::new(None)),
             away: Arc::new(SyncMutex::new(AwayTimer::default())),
@@ -194,6 +199,13 @@ impl Control {
         self.terminal.lock().expect("terminal poisoned").take();
         self.inner.lock().await.session = None;
         self.setup.lock().await.take();
+    }
+
+    fn check_generation(&self, expected: u64) -> Result<(), String> {
+        if self.generation.load(Ordering::SeqCst) != expected {
+            return Err("SESSION_LOCKED".into());
+        }
+        Ok(())
     }
 }
 fn observe_focus(c: &Control, app: &tauri::AppHandle, focused: bool) {
@@ -257,12 +269,21 @@ fn session(inner: &mut Inner) -> Result<&mut Session, String> {
         .as_mut()
         .ok_or_else(|| "SESSION_LOCKED".into())
 }
-fn persist(saved: &Saved) -> Result<(), String> {
-    let bytes =
-        Zeroizing::new(serde_json::to_vec(saved).map_err(|_| "Could not serialize secure state")?);
-    native::save(&bytes)
+impl Session {
+    fn persist(&self) -> Result<(), String> {
+        servers::save(&self.account, &self.saved)
+    }
+
+    fn check_account(&self, account: &str) -> Result<(), String> {
+        if self.account != account {
+            return Err(
+                "The active server changed. Review the operation on the selected server.".into(),
+            );
+        }
+        Ok(())
+    }
 }
-async fn make_session(saved: Saved, generation: u64) -> Result<Session, String> {
+async fn make_session(saved: Saved, generation: u64, account: String) -> Result<Session, String> {
     let (client, secret) = client(&saved.enrollment)?;
     let ssh = saved.enrollment.ssh.clone();
     let tunnel = if let Some(ssh) = ssh {
@@ -280,6 +301,7 @@ async fn make_session(saved: Saved, generation: u64) -> Result<Session, String> 
         .unwrap_or_else(|| saved.enrollment.origin.clone());
     Ok(Session {
         generation,
+        account,
         saved,
         client,
         secret,
@@ -295,12 +317,13 @@ async fn setup_inspect(
     request: setup::Request,
 ) -> Result<setup::Preview, String> {
     request.validate()?;
+    let _gate = c.server_gate.lock().await;
     c.clear().await;
     let generation = c.generation.load(Ordering::SeqCst);
     let handle = app.clone();
     let plan=native_task(&c,move || {
         native::authenticate()?;
-        if native::load_optional()?.is_some() { return Err("A saved enrollment already exists. Unlock it, or resume its installation; setup cannot replace it".into()); }
+        if servers::enrolled()? { return Err("A saved enrollment already exists. Unlock it, or resume its installation; setup cannot replace it".into()); }
         setup::inspect(&handle,request)
     }).await?;
     if generation != c.generation.load(Ordering::SeqCst)
@@ -321,10 +344,10 @@ async fn finish_setup(
     saved: Saved,
     generation: u64,
 ) -> Result<Value, String> {
-    let mut s = make_session(saved, generation).await?;
+    let mut s = make_session(saved, generation, servers::PRIMARY.into()).await?;
     send(&s, &read_op(&Read::Projects {})?).await?;
     s.saved.setup = None;
-    persist(&s.saved)?;
+    s.persist()?;
     let p = profile(&s.saved.enrollment);
     let mut inner = c.inner.lock().await;
     if generation != c.generation.load(Ordering::SeqCst)
@@ -336,7 +359,7 @@ async fn finish_setup(
     }
     inner.profile = Some(p.clone());
     inner.session = Some(s);
-    Ok(json!({"unlocked":true,"profile":p,"jobs":[]}))
+    Ok(json!({"unlocked":true,"profile":p,"jobs":[],"server_account":servers::PRIMARY}))
 }
 
 #[tauri::command]
@@ -345,6 +368,7 @@ async fn setup_install(
     c: State<'_, Control>,
     id: String,
 ) -> Result<Value, String> {
+    let _gate = c.server_gate.lock().await;
     let plan = c
         .setup
         .lock()
@@ -358,13 +382,13 @@ async fn setup_install(
     let handle = app.clone();
     let saved=native_task(&c,move || {
         native::authenticate()?;
-        if native::load_optional()?.is_some() {return Err("A saved enrollment exists; resume it instead".into());}
+        if servers::enrolled()? {return Err("A saved enrollment exists; resume it instead".into());}
         let mode="Compose management with full server privileges";
         let review=format!("Install Dockyard on {}:{} (Ubuntu {})\nSSH: {}\n\n{}\nInstall missing Docker/Compose/Caddy dependencies; preserve existing Compose files.\nBack up and validate Caddy before adding its private admin socket and managed import.\nInstall a 24/7 systemd service and restricted SSH connector.\nSave generated Mac credentials in Keychain before making server changes.\nRoot password is never saved.",plan.request.server_ip,plan.request.ssh_port,plan.version,plan.host,mode);
         if native::with_prompt(|| rfd::MessageDialog::new().set_title("Review Ubuntu server installation").set_description(review).set_buttons(rfd::MessageButtons::OkCancel).show())!=rfd::MessageDialogResult::Ok {return Err("Installation cancelled; no server changes made".into());}
         let (enrollment,receipt)=setup::material(&handle,&plan)?;
         let saved=Saved{enrollment,pending:None,jobs:vec![],setup:Some(receipt.clone())};
-        persist(&saved)?;
+        servers::save(servers::PRIMARY, &saved)?;
         setup::apply(&handle,&plan.session,&receipt,plan.python)?;
         Ok(saved)
     }).await?;
@@ -373,6 +397,7 @@ async fn setup_install(
 
 #[tauri::command]
 async fn setup_resume(app: tauri::AppHandle, c: State<'_, Control>) -> Result<Value, String> {
+    let _gate = c.server_gate.lock().await;
     c.clear().await;
     let generation = c.generation.load(Ordering::SeqCst);
     let handle = app.clone();
@@ -572,28 +597,28 @@ async fn session_info(c: State<'_, Control>) -> Result<Value, String> {
         None
     };
     let known_enrollment = unlocked || inner.profile.is_some();
+    let account = inner.session.as_ref().map(|s| s.account.clone());
     drop(inner);
     let enrolled = if known_enrollment {
         true
     } else {
-        native::enrollment_exists()?
+        blocking_task(servers::enrolled).await?
     };
-    Ok(json!({"unlocked":unlocked,"profile":profile,"jobs":jobs,"enrolled":enrolled}))
+    Ok(
+        json!({"unlocked":unlocked,"profile":profile,"jobs":jobs,"enrolled":enrolled,"server_account":account}),
+    )
 }
 #[tauri::command]
 async fn enroll(c: State<'_, Control>) -> Result<Value, String> {
+    let _gate = c.server_gate.lock().await;
     c.clear().await;
     let generation = c.generation.load(Ordering::SeqCst);
     let enrollment: Enrollment = native_task(&c, || {
         native::authenticate()?;
-        if let Some(existing) = native::load_optional()? {
-            let old: Saved = serde_json::from_slice(&existing)
-                .map_err(|_| "Existing enrollment is invalid; inspect it before replacing")?;
-            if unresolved(&old.pending) || old.setup.is_some() {
-                return Err(
-                    "Unlock and resolve the pending operation before replacing enrollment".into(),
-                );
-            }
+        if servers::enrolled()? {
+            return Err(
+                "Unlock a saved server, then use Manage Servers to add another enrollment.".into(),
+            );
         }
         select_enrollment("Enroll this Mac · select a private Dockyard enrollment")
     })
@@ -606,11 +631,12 @@ async fn enroll(c: State<'_, Control>) -> Result<Value, String> {
             setup: None,
         },
         generation,
+        servers::PRIMARY.into(),
     )
     .await?;
     // Prove both TLS trust and the certificate-pinned HMAC policy before replacing enrollment.
     send(&s, &read_op(&Read::Projects {})?).await?;
-    persist(&s.saved)?;
+    s.persist()?;
     let p = profile(&s.saved.enrollment);
     let mut inner = c.inner.lock().await;
     if generation != c.generation.load(Ordering::SeqCst) {
@@ -618,7 +644,7 @@ async fn enroll(c: State<'_, Control>) -> Result<Value, String> {
     }
     inner.profile = Some(p.clone());
     inner.session = Some(s);
-    Ok(json!({"unlocked":true,"profile":p,"jobs":[]}))
+    Ok(json!({"unlocked":true,"profile":p,"jobs":[],"server_account":servers::PRIMARY}))
 }
 fn select_enrollment(title: &str) -> Result<Enrollment, String> {
     let path = native::with_prompt(|| {
@@ -664,30 +690,18 @@ fn select_enrollment(title: &str) -> Result<Enrollment, String> {
 }
 #[tauri::command]
 async fn unlock(c: State<'_, Control>, stay: Option<bool>) -> Result<Value, String> {
+    let _gate = c.server_gate.lock().await;
     c.clear().await;
     let generation = c.generation.load(Ordering::SeqCst);
-    let saved: Saved = native_task(&c, move || {
+    let (account, saved) = native_task(&c, move || {
         native::authenticate()?;
-        let bytes = native::load()?;
-        let saved: Saved = serde_json::from_slice(&bytes).map_err(|_| "Saved enrollment is invalid")?;
-        if saved.setup.is_none() {
-            let _validated_secret = Zeroizing::new(saved.enrollment.validate()?);
-        }
-        Ok(saved)
+        let account = servers::active()?;
+        let saved = servers::load(&account)?;
+        validate_saved(&saved)?;
+        Ok((account, saved))
     })
     .await?;
-    if saved.setup.is_some() {
-        return Err(
-            "SETUP_INCOMPLETE: Use Resume server setup to finish the saved installation".into(),
-        );
-    }
-    if saved.jobs.len() > 100 || saved.jobs.iter().any(|s| !protocol::token(s)) {
-        return Err("Saved job history is invalid".into());
-    }
-    if let Some(p) = &saved.pending {
-        validate_pending(&p.operation)?;
-    }
-    let s = make_session(saved, generation).await?;
+    let s = make_session(saved, generation, account.clone()).await?;
     let p = profile(&s.saved.enrollment);
     let jobs = s.saved.jobs.clone();
     let mut inner = c.inner.lock().await;
@@ -702,7 +716,24 @@ async fn unlock(c: State<'_, Control>, stay: Option<bool>) -> Result<Value, Stri
             Some((now + STAY_UNLOCKED, wall + STAY_UNLOCKED));
         epoch_ms(wall + STAY_UNLOCKED)
     });
-    Ok(json!({"unlocked":true,"profile":p,"jobs":jobs,"stay_until":stay_until}))
+    Ok(
+        json!({"unlocked":true,"profile":p,"jobs":jobs,"stay_until":stay_until,"server_account":account}),
+    )
+}
+fn validate_saved(saved: &Saved) -> Result<(), String> {
+    if saved.setup.is_some() {
+        return Err(
+            "SETUP_INCOMPLETE: Use Resume server setup to finish the saved installation".into(),
+        );
+    }
+    let _validated_secret = Zeroizing::new(saved.enrollment.validate()?);
+    if saved.jobs.len() > 100 || saved.jobs.iter().any(|s| !protocol::token(s)) {
+        return Err("Saved job history is invalid".into());
+    }
+    if let Some(p) = &saved.pending {
+        validate_pending(&p.operation)?;
+    }
+    Ok(())
 }
 fn validate_pending(op: &Operation) -> Result<(), String> {
     let body: Value = serde_json::from_str(&op.body).map_err(|_| "Invalid saved operation")?;
@@ -747,23 +778,11 @@ async fn lock_session(c: State<'_, Control>) -> Result<(), String> {
 }
 #[tauri::command]
 async fn forget_device(c: State<'_, Control>) -> Result<(), String> {
+    let _gate = c.server_gate.lock().await;
     c.clear().await;
     native_task(&c, || {
         native::authenticate()?;
-        let bytes = native::load()?;
-        let saved: Saved =
-            serde_json::from_slice(&bytes).map_err(|_| "Saved enrollment is invalid")?;
-        if unresolved(&saved.pending) || saved.setup.is_some() {
-            return Err("Resolve the saved operation before removing enrollment".into());
-        }
-        if let Some(ssh) = &saved.enrollment.ssh {
-            native::terminal_delete(&terminal::account(
-                &ssh.server_ip,
-                ssh.port,
-                &ssh.host_sha256,
-            ))?;
-        }
-        native::delete()
+        servers::remove_last()
     })
     .await?;
     c.inner.lock().await.profile = None;
@@ -923,7 +942,7 @@ where
             )
         {
             let previous = s.saved.pending.take();
-            if let Err(e) = persist(&s.saved) {
+            if let Err(e) = s.persist() {
                 s.saved.pending = previous;
                 return Err(e);
             }
@@ -968,7 +987,7 @@ async fn execute_pending(s: &mut Session) -> Result<Value, String> {
         pending.sent_at = Some(unix_now());
     }
     // Record that a request may reach the VPS before sending a single byte.
-    if let Err(error) = persist(&s.saved) {
+    if let Err(error) = s.persist() {
         let pending = s.saved.pending.as_mut().unwrap();
         pending.attempted = was_attempted;
         pending.sent_at = previous_sent;
@@ -987,11 +1006,11 @@ async fn execute_pending(s: &mut Session) -> Result<Value, String> {
                 s.saved.jobs.insert(0, job);
                 s.saved.jobs.truncate(100);
             }
-            persist(&s.saved)?;
+            s.persist()?;
             // The VPS queued it; free the slot so the next write can be queued
             // too. A kept slot with a job ID no longer blocks writes.
             let accepted = s.saved.pending.take();
-            if persist(&s.saved).is_err() {
+            if s.persist().is_err() {
                 s.saved.pending = accepted;
             }
             Ok(data)
@@ -1001,7 +1020,7 @@ async fn execute_pending(s: &mut Session) -> Result<Value, String> {
             // the first attempt can be cleared; a retry may follow an accepted write.
             if definitive_initial_rejection(was_attempted, &e) {
                 let previous = s.saved.pending.take();
-                if persist(&s.saved).is_err() {
+                if s.persist().is_err() {
                     s.saved.pending = previous;
                 }
             }
@@ -1142,12 +1161,21 @@ impl DraftInput {
 impl Drop for DraftInput {
     fn drop(&mut self) {
         self.compose_yaml.zeroize();
-        if let Some(env) = self.env_file.as_mut() { env.zeroize(); }
-        if let Some(files) = self.env_files.as_mut() { files.values_mut().for_each(Zeroize::zeroize); }
+        if let Some(env) = self.env_file.as_mut() {
+            env.zeroize();
+        }
+        if let Some(files) = self.env_files.as_mut() {
+            files.values_mut().for_each(Zeroize::zeroize);
+        }
     }
 }
 #[tauri::command]
-async fn save_draft(c: State<'_, Control>, project: String, mut data: DraftInput) -> Result<Value, String> {
+async fn save_draft(
+    c: State<'_, Control>,
+    project: String,
+    mut data: DraftInput,
+) -> Result<Value, String> {
+    let generation = c.generation.load(Ordering::SeqCst);
     // Saves the files on the VPS without validating or deploying them.
     if !protocol::id(&project) || !data.valid() {
         return Err("Compose must be at most 64 KiB; .env plus up to 16 .env.* files must total at most 64 KiB".into());
@@ -1160,25 +1188,47 @@ async fn save_draft(c: State<'_, Control>, project: String, mut data: DraftInput
     if let Some(files) = data.env_files.as_mut() {
         files.values_mut().for_each(Zeroize::zeroize);
     }
-    let op = Operation { method: "POST".into(), target: format!("/v1/projects/{project}/draft"), scopes: "deploy.environment".into(), project, action: "draft".into(), body, idempotency: format!("draft-{}", uuid::Uuid::new_v4()), request_id: format!("req-{}", uuid::Uuid::new_v4()) };
+    let op = Operation {
+        method: "POST".into(),
+        target: format!("/v1/projects/{project}/draft"),
+        scopes: "deploy.environment".into(),
+        project,
+        action: "draft".into(),
+        body,
+        idempotency: format!("draft-{}", uuid::Uuid::new_v4()),
+        request_id: format!("req-{}", uuid::Uuid::new_v4()),
+    };
     let mut inner = c.inner.lock().await;
+    c.check_generation(generation)?;
     let s = session(&mut inner)?;
     let result = send(s, &op).await?;
-    if s.generation != c.generation.load(Ordering::SeqCst) { return Err("SESSION_LOCKED".into()); }
+    if s.generation != c.generation.load(Ordering::SeqCst) {
+        return Err("SESSION_LOCKED".into());
+    }
     Ok(result)
 }
 #[tauri::command]
 async fn reconcile_job(c: State<'_, Control>, job: String) -> Result<Value, String> {
+    let generation = c.generation.load(Ordering::SeqCst);
     // Same verified recovery as `dockyard -reconcile-job`, run by the daemon.
     // It never starts, stops or relabels containers and is safe to repeat, so
     // it bypasses the saved-operation slot that would otherwise block it.
-    if job.len() != 36 || !job.starts_with("job-") || !job[4..].bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+    if job.len() != 36
+        || !job.starts_with("job-")
+        || !job[4..]
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
         return Err("Invalid job".into());
     }
     let name = {
         let mut inner = c.inner.lock().await;
+        c.check_generation(generation)?;
         let s = session(&mut inner)?;
-        format!("{} ({})", s.saved.enrollment.name, s.saved.enrollment.server_id)
+        format!(
+            "{} ({})",
+            s.saved.enrollment.name, s.saved.enrollment.server_id
+        )
     };
     let review = format!("Server: {name}\nJob: {job}\n\nRecover this interrupted operation. Dockyard inspects the live containers and records what is actually running. Containers are not started, stopped or changed.");
     let approved = native_task(&c, move || {
@@ -1199,19 +1249,38 @@ async fn reconcile_job(c: State<'_, Control>, job: String) -> Result<Value, Stri
     if !approved {
         return Err("Operation cancelled".into());
     }
-    let op = Operation { method: "POST".into(), target: format!("/v1/jobs/{job}/reconcile"), scopes: "deploy.execute".into(), project: String::new(), action: "reconcile".into(), body: "{}".into(), idempotency: format!("reconcile-{}", uuid::Uuid::new_v4()), request_id: format!("req-{}", uuid::Uuid::new_v4()) };
+    let op = Operation {
+        method: "POST".into(),
+        target: format!("/v1/jobs/{job}/reconcile"),
+        scopes: "deploy.execute".into(),
+        project: String::new(),
+        action: "reconcile".into(),
+        body: "{}".into(),
+        idempotency: format!("reconcile-{}", uuid::Uuid::new_v4()),
+        request_id: format!("req-{}", uuid::Uuid::new_v4()),
+    };
     let mut inner = c.inner.lock().await;
+    c.check_generation(generation)?;
     let s = session(&mut inner)?;
     let result = send(s, &op).await?;
-    if s.generation != c.generation.load(Ordering::SeqCst) { return Err("SESSION_LOCKED".into()); }
+    if s.generation != c.generation.load(Ordering::SeqCst) {
+        return Err("SESSION_LOCKED".into());
+    }
     Ok(result)
 }
 #[tauri::command]
-async fn mutate(c: State<'_, Control>, mutation: Mutation) -> Result<Value, String> {
+async fn mutate(
+    c: State<'_, Control>,
+    mutation: Mutation,
+    server_account: String,
+) -> Result<Value, String> {
+    let generation = c.generation.load(Ordering::SeqCst);
     let op = mutation.plan()?;
     let name = {
         let mut inner = c.inner.lock().await;
+        c.check_generation(generation)?;
         let s = session(&mut inner)?;
+        s.check_account(&server_account)?;
         if unresolved(&s.saved.pending) {
             resolve_pending_session(s).await?;
         }
@@ -1299,7 +1368,9 @@ async fn mutate(c: State<'_, Control>, mutation: Mutation) -> Result<Value, Stri
         return Err("Operation cancelled".into());
     }
     let mut inner = c.inner.lock().await;
+    c.check_generation(generation)?;
     let s = session(&mut inner)?;
+    s.check_account(&server_account)?;
     if unresolved(&s.saved.pending) {
         return Err("Another operation is pending".into());
     }
@@ -1309,7 +1380,7 @@ async fn mutate(c: State<'_, Control>, mutation: Mutation) -> Result<Value, Stri
         job_id: None,
         sent_at: None,
     });
-    if let Err(e) = persist(&s.saved) {
+    if let Err(e) = s.persist() {
         s.saved.pending = None;
         return Err(e);
     }
@@ -1324,19 +1395,34 @@ fn unix_now() -> u64 {
 // Ask the VPS whether the saved write was ever admitted, without resending it.
 // Signed requests expire after 60s, so "never admitted" after that is final.
 #[tauri::command]
-async fn resolve_pending(c: State<'_, Control>) -> Result<Value, String> {
+async fn resolve_pending(c: State<'_, Control>, server_account: String) -> Result<Value, String> {
+    let generation = c.generation.load(Ordering::SeqCst);
     let mut inner = c.inner.lock().await;
+    c.check_generation(generation)?;
     let s = session(&mut inner)?;
+    s.check_account(&server_account)?;
     let result = resolve_pending_session(s).await?;
-    if s.generation != c.generation.load(Ordering::SeqCst) { return Err("SESSION_LOCKED".into()); }
+    if s.generation != c.generation.load(Ordering::SeqCst) {
+        return Err("SESSION_LOCKED".into());
+    }
     Ok(result)
 }
 async fn resolve_pending_session(s: &mut Session) -> Result<Value, String> {
-    let Some(pending) = s.saved.pending.as_ref() else { return Ok(json!({"outcome":"none"})) };
-    let (attempted, sent_at, job_id, key) = (pending.attempted, pending.sent_at, pending.job_id.clone(), pending.operation.idempotency.clone());
+    let Some(pending) = s.saved.pending.as_ref() else {
+        return Ok(json!({"outcome":"none"}));
+    };
+    let (attempted, sent_at, job_id, key) = (
+        pending.attempted,
+        pending.sent_at,
+        pending.job_id.clone(),
+        pending.operation.idempotency.clone(),
+    );
     let clear = |s: &mut Session| -> Result<(), String> {
         let previous = s.saved.pending.take();
-        persist(&s.saved).map_err(|e| { s.saved.pending = previous; e })
+        s.persist().map_err(|e| {
+            s.saved.pending = previous;
+            e
+        })
     };
     if job_id.is_none() && !attempted {
         clear(s)?;
@@ -1375,14 +1461,18 @@ async fn resolve_pending_session(s: &mut Session) -> Result<Value, String> {
         clear(s)?;
     } else if let Some(p) = s.saved.pending.as_mut() {
         p.job_id = Some(job.clone());
-        persist(&s.saved)?;
+        s.persist()?;
     }
     Ok(json!({"outcome":"applied","job_id":job,"status":status}))
 }
 #[tauri::command]
-async fn retry_pending(c: State<'_, Control>) -> Result<Value, String> {
+async fn retry_pending(c: State<'_, Control>, server_account: String) -> Result<Value, String> {
+    let generation = c.generation.load(Ordering::SeqCst);
     let mut inner = c.inner.lock().await;
-    execute_pending(session(&mut inner)?).await
+    c.check_generation(generation)?;
+    let s = session(&mut inner)?;
+    s.check_account(&server_account)?;
+    execute_pending(s).await
 }
 #[tauri::command]
 async fn import_compose(c: State<'_, Control>) -> Result<Option<String>, String> {
@@ -1563,7 +1653,11 @@ async fn terminal_connect(
     service: Option<terminal::ServiceTarget>,
 ) -> Result<terminal::Connected, String> {
     let (ssh, lease) = terminal_authority(&c).await?;
-    c.terminal.lock().expect("terminal poisoned").take();
+    {
+        let mut terminal = c.terminal.lock().expect("terminal poisoned");
+        lease.check()?;
+        terminal.take();
+    }
     let check = lease.clone();
     let handle = app.clone();
     let (connection, connected) = native_task(&c, move || {
@@ -1590,7 +1684,9 @@ async fn terminal_connect(
     {
         return Err("Bring Dockyard to the foreground and reconnect".into());
     }
-    *c.terminal.lock().expect("terminal poisoned") = Some(connection);
+    let mut terminal = c.terminal.lock().expect("terminal poisoned");
+    check.check()?;
+    *terminal = Some(connection);
     Ok(connected)
 }
 #[tauri::command]
@@ -1683,9 +1779,22 @@ fn main() {
             unlock,
             lock_session,
             forget_device,
-            migration::migration_destination,
-            migration::migration_connect,
+            servers::server_list,
+            servers::server_add,
+            servers::server_switch,
+            servers::server_remove,
             migration::migration_preflight,
+            migration_prepare::migration_helper,
+            migration_prepare::migration_prepare,
+            migration_prepare::volumes::migration_volume_plan,
+            migration_prepare::volumes::migration_volume_copy,
+            migration_prepare::databases::migration_database_inspect,
+            migration_prepare::databases::migration_database_dump,
+            migration_prepare::databases::migration_database_restore,
+            migration_prepare::databases::database_browse,
+            migration_prepare::database_browser_helper,
+            migration_prepare::databases::migration_database_sync,
+            migration_prepare::cutover::migration_project_cutover,
             read_api,
             check_domain_https,
             preview_blue_green,
@@ -1805,6 +1914,7 @@ mod transport_tests {
         let (client, secret) = client(&e).unwrap();
         Session {
             generation: 0,
+            account: servers::PRIMARY.into(),
             api_origin: e.origin.clone(),
             _tunnel: None,
             saved: Saved {
@@ -1821,6 +1931,7 @@ mod transport_tests {
         let c = Control::new();
         c.inner.lock().await.session = Some(Session {
             generation: 0,
+            account: servers::PRIMARY.into(),
             client: reqwest::Client::new(),
             secret: Zeroizing::new(vec![42; 32]),
             api_origin: "https://127.0.0.1:9123".into(),

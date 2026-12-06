@@ -3,7 +3,9 @@ import { version as desktopVersion } from "../package.json";
 import useRecentProjects from "./useRecentProjects";
 import DomainHTTPS from "./DomainHTTPS";
 import { domainTarget } from "./domainRoutes";
+import DatabaseBrowser from "./DatabaseBrowser";
 import ServerDetailsTabs from "./ServerDetailsTabs";
+import ServerManager from "./ServerManager";
 import ServerMigration from "./ServerMigration";
 import ServerDiagnostics from "./ServerDiagnostics";
 import ServerUpdater from "./ServerUpdater";
@@ -90,6 +92,7 @@ import type {
   Project,
   Profile,
   Release,
+  SavedServer,
   Service,
   Session,
 } from "./types";
@@ -315,6 +318,9 @@ function LockedScreen({
   busy,
   error,
   unlock,
+  savedServers,
+  revealServers,
+  switchServer,
   overlay = false,
 }: {
   loading: boolean;
@@ -322,6 +328,9 @@ function LockedScreen({
   busy: boolean;
   error: string;
   unlock: (stay: boolean) => void;
+  savedServers: SavedServer[] | null;
+  revealServers?: () => void;
+  switchServer: (id: string) => void;
   overlay?: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -375,6 +384,34 @@ function LockedScreen({
           Keep unlocked for 1 hour
         </label>
       )}
+      {savedServers?.length ? (
+        <label className="workspace-server">
+          Saved servers
+          <select
+            value=""
+            disabled={busy}
+            onChange={(e) => switchServer(e.currentTarget.value)}
+          >
+            <option value="" disabled>
+              Choose a server
+            </option>
+            {savedServers.map(({ id, profile }) => (
+              <option key={id} value={id}>
+                {profile.name} · {profile.server_ip || profile.server_id}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : revealServers && (
+        <Button
+          type="button"
+          className="text-button"
+          disabled={loading || busy}
+          onClick={revealServers}
+        >
+          Switch server
+        </Button>
+      )}
     </div>
   );
   return overlay ? (
@@ -400,6 +437,11 @@ function App() {
   const [sessionReady, setSessionReady] = useState(!api.native);
   const [sessionLoadFailed, setSessionLoadFailed] = useState(false);
   const [hasEnrollment, setHasEnrollment] = useState(false);
+  const [savedServers, setSavedServers] = useState<SavedServer[]>([]);
+  const [savedServerError, setSavedServerError] = useState("");
+  const [lockedServers, setLockedServers] = useState<SavedServer[] | null>(null);
+  const [switching, setSwitching] = useState(false);
+  const switchInProgress = useRef(false);
   const [page, setPage] = useState<Page>("projects");
   const [shellRequest, setShellRequest] = useState<ShellRequest | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
@@ -408,10 +450,13 @@ function App() {
   const [pending, setPending] = useState<Pending>(null);
   const [audit, setAudit] = useState<Audit[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
-  const recentProjects = useRecentProjects(
-    preview ? "preview" : `server:${session.profile?.server_ip ?? ""}`,
-    selected,
-  );
+  const activeServer = session.server_account;
+  const serverScope = preview
+    ? "preview"
+    : activeServer && activeServer !== "primary"
+      ? `saved-server:${activeServer}`
+      : `server:${session.profile?.server_ip ?? ""}`;
+  const recentProjects = useRecentProjects(serverScope, selected);
   const [projectSection, setProjectSection] = useState("overview");
   const [modal, setModal] = useState<Modal>(null);
   const [error, setError] = useState("");
@@ -452,6 +497,10 @@ function App() {
     setPending(null);
     setModal(null);
     setSelected(null);
+    setShellRequest(null);
+    setLockedServers(null);
+    setSavedServers([]);
+    setSavedServerError("");
     setUpdated(undefined);
     setLoading(false);
     setJobsReady(false);
@@ -463,14 +512,23 @@ function App() {
     epoch.current++;
     unlocked.current = false;
     setSession((s) => ({ ...s, unlocked: false, stay_until: null }));
+    setLockedServers(null);
     setLoading(false);
   }, []);
   const report = useCallback(
     (e: unknown) => {
+      if (switchInProgress.current) return;
       const message = String(e);
       if (message.includes("SESSION_LOCKED")) {
-        lockSession();
-        setError("Your session is locked. Authenticate to continue.");
+        const version = epoch.current;
+        const showLocked = () => {
+          if (version !== epoch.current || switchInProgress.current) return;
+          lockSession();
+          setError("Your session is locked. Authenticate to continue.");
+        };
+        void api.sessionInfo().then((info) => {
+          if (!info.unlocked) showLocked();
+        }, showLocked);
       } else setError(message);
     },
     [lockSession],
@@ -585,6 +643,71 @@ function App() {
     const timer = setInterval(() => void refresh(), 30000);
     return () => clearInterval(timer);
   }, [preview, session.unlocked, refresh]);
+  const reloadServers = useCallback(async () => {
+    const version = epoch.current;
+    try {
+      const entries = await api.savedServers();
+      if (version !== epoch.current) return;
+      setSavedServers(entries);
+      setSavedServerError("");
+    } catch (cause) {
+      if (version === epoch.current) setSavedServerError(String(cause));
+    }
+  }, []);
+  useEffect(() => {
+    if (api.native && session.unlocked && !preview) void reloadServers();
+  }, [activeServer, preview, reloadServers, session.unlocked]);
+
+  async function revealServers() {
+    setAuthBusy(true);
+    setError("");
+    try {
+      setLockedServers(await api.savedServers(true));
+    } catch (cause) {
+      report(cause);
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function switchServer(id: string) {
+    if (
+      !id ||
+      switchInProgress.current ||
+      authBusy ||
+      (session.unlocked && id === activeServer)
+    ) return;
+    switchInProgress.current = true;
+    setSwitching(true);
+    setAuthBusy(true);
+    setError("");
+    epoch.current++;
+    unlocked.current = false;
+    try {
+      const next = await api.switchServer(id);
+      loseSession();
+      setSavedServers(lockedServers ?? savedServers);
+      setPage("projects");
+      setProjectSection("overview");
+      setSession(next);
+      setHasEnrollment(true);
+      setSessionLoadFailed(false);
+      unlocked.current = true;
+      switchInProgress.current = false;
+      void refresh(next.jobs);
+    } catch (cause) {
+      switchInProgress.current = false;
+      if (String(cause).includes("SESSION_LOCKED")) lockSession();
+      else unlocked.current = session.unlocked;
+      setLoading(false);
+      setError(String(cause));
+    } finally {
+      switchInProgress.current = false;
+      setSwitching(false);
+      setAuthBusy(false);
+    }
+  }
+
   async function authenticate(method: "enroll" | "unlock", stay = false) {
     if (!api.native) {
       setError(
@@ -605,6 +728,7 @@ function App() {
       epoch.current++;
       unlocked.current = true;
       setSession(s);
+      setLockedServers(null);
       setHasEnrollment(true);
       setSessionLoadFailed(false);
       setPreview(false);
@@ -623,10 +747,11 @@ function App() {
   async function perform(mutation: unknown) {
     if (preview)
       throw new Error("Preview is read-only. Enroll this Mac to manage a VPS.");
+    if (!activeServer) throw new Error("SESSION_LOCKED");
     const version = epoch.current;
     let result: { job_id: string };
     try {
-      result = await api.mutate(mutation);
+      result = await api.mutate(mutation, activeServer);
     } finally {
       const saved = await api.pendingInfo().catch(() => undefined);
       if (version === epoch.current && saved !== undefined) setPending(saved);
@@ -677,28 +802,31 @@ function App() {
   const runningJob = activeJobs.find((j) => j.status === "running");
   const queuedJobs = activeJobs.filter((j) => j.status === "queued");
   async function doResolve() {
+    if (!activeServer) return;
     const version = epoch.current;
     try {
-      const result = await api.resolvePending();
+      const result = await api.resolvePending(activeServer);
+      if (version !== epoch.current) return;
       if (result.outcome === "not_applied" || result.outcome === "not_sent")
         toast.success("Unaccepted request discarded. You can submit a new operation.");
       else if (result.outcome === "applied")
         toast.success(`Found it · ${result.status?.replaceAll("_", " ")}`);
       await refresh();
     } catch (e) {
-      report(e);
+      if (version === epoch.current) report(e);
     } finally {
       const saved = await api.pendingInfo().catch(() => undefined);
       if (version === epoch.current && saved !== undefined) setPending(saved);
     }
   }
   async function doRetry() {
+    if (!activeServer) return;
     const version = epoch.current;
     try {
-      await api.retry();
-      await refresh();
+      await api.retry(activeServer);
+      if (version === epoch.current) await refresh();
     } catch (e) {
-      report(e);
+      if (version === epoch.current) report(e);
     } finally {
       const saved = await api.pendingInfo().catch(() => undefined);
       if (version === epoch.current && saved !== undefined) setPending(saved);
@@ -741,6 +869,11 @@ function App() {
       retry={sessionLoadFailed}
       busy={authBusy}
       error={sessionReady ? error : ""}
+      savedServers={lockedServers}
+      revealServers={
+        hasEnrollment && !sessionLoadFailed ? () => void revealServers() : undefined
+      }
+      switchServer={(id) => void switchServer(id)}
       unlock={(stay) => {
         if (sessionLoadFailed) void retrySessionInfo();
         else void authenticate("unlock", stay);
@@ -750,13 +883,11 @@ function App() {
   if (locked && !overlayLocked) return lockScreen;
   return (
     <ServerUpdatesProvider value={serverUpdates}>
-      <ProjectLogoScope.Provider
-        value={
-          preview ? "preview" : `server:${session.profile?.server_ip ?? ""}`
-        }
-      >
+      <ProjectLogoScope.Provider value={serverScope}>
         {locked && lockScreen}
         <div
+          key={activeServer ?? "workspace"}
+          inert={switching}
           className={
             page === "terminal" && canUse
               ? "app-shell terminal-layout"
@@ -767,6 +898,22 @@ function App() {
             <div className="brand">
               <Brand />
             </div>
+            {session.unlocked && !preview && savedServers.length > 1 && (
+              <label className="workspace-server">
+                {switching ? "Switching server…" : "Server"}
+                <select
+                  value={activeServer ?? ""}
+                  onChange={(event) => void switchServer(event.currentTarget.value)}
+                  disabled={authBusy}
+                >
+                  {savedServers.map(({ id, profile }) => (
+                    <option key={id} value={id}>
+                      {profile.name} · {profile.server_ip || profile.server_id}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             <div className="nav-label">Workspace</div>
             <nav>
               {nav.map((n) => (
@@ -935,6 +1082,11 @@ function App() {
                   unlocked={session.unlocked && !preview}
                   native={api.native}
                   busy={authBusy}
+                  savedServers={savedServers}
+                  activeServer={activeServer}
+                  savedServerError={savedServerError}
+                  reloadServers={reloadServers}
+                  switchServer={(id) => void switchServer(id)}
                   authenticate={authenticate}
                   setup={() => setSetupOpen(true)}
                   explore={() => setPreview(true)}
@@ -3241,6 +3393,11 @@ function Security({
   unlocked,
   native,
   busy,
+  savedServers,
+  activeServer,
+  savedServerError,
+  reloadServers,
+  switchServer,
   authenticate,
   setup,
   explore,
@@ -3252,6 +3409,11 @@ function Security({
   unlocked: boolean;
   native: boolean;
   busy: boolean;
+  savedServers: SavedServer[];
+  activeServer: string | null | undefined;
+  savedServerError: string;
+  reloadServers: () => Promise<void>;
+  switchServer: (id: string) => void;
   authenticate: (m: "enroll" | "unlock") => void;
   setup: () => void;
   explore: () => void;
@@ -3339,15 +3501,17 @@ function Security({
                   Set up your server
                 </Button>
               )}
-              <Button
-                type="button"
-                className={p ? "button" : "button primary"}
-                disabled={!native || busy}
-                onClick={() => authenticate("enroll")}
-              >
-                <Plus size={15} />
-                Import existing enrollment
-              </Button>
+              {!p && (
+                <Button
+                  type="button"
+                  className="button primary"
+                  disabled={!native || busy}
+                  onClick={() => authenticate("enroll")}
+                >
+                  <Plus size={15} />
+                  Import existing enrollment
+                </Button>
+              )}
               {!unlocked && (
                 <Button
                   type="button"
@@ -3364,7 +3528,7 @@ function Security({
               <p className="muted">Preview · use the Mac app to connect.</p>
             )}
             <div className="enrollment-secondary-actions">
-              {p && native && (
+              {p && native && savedServers.length < 2 && (
                 <Button
                   type="button"
                   className="text-button danger-text"
@@ -3381,6 +3545,23 @@ function Security({
               )}
             </div>
           </section>
+        }
+        servers={
+          native && unlocked ? (
+            <ServerManager
+              servers={savedServers}
+              active={activeServer}
+              busy={busy}
+              error={savedServerError}
+              reload={reloadServers}
+              select={switchServer}
+            />
+          ) : (
+            <section className="panel">
+              <h2>Manage Servers</h2>
+              <p className="muted">Unlock Dockyard Desktop to manage saved servers.</p>
+            </section>
+          )
         }
         security={
           <section className="panel security-list">
@@ -3460,14 +3641,24 @@ function Security({
             </section>
           )
         }
+        databases={
+          p && native && unlocked && activeServer ? <DatabaseBrowser key={activeServer} account={activeServer} server={p.name || p.server_id}/> :
+          <section className="panel"><h2>Databases</h2><p className="muted">Unlock an enrolled server in Dockyard Desktop to browse PostgreSQL tables and rows.</p></section>
+        }
         migration={
           p && native && unlocked ? (
-            <ServerMigration source={p} />
+            <ServerMigration
+              key={activeServer}
+              source={p}
+              activeServer={activeServer}
+              servers={savedServers}
+            />
           ) : (
             <section className="panel">
-              <h2>Project migration</h2>
+              <h2>Service migration</h2>
               <p className="muted">
-                Open the Mac app and unlock your source server to run a preflight.
+                Open Dockyard Desktop and unlock the source server to prepare a
+                service on another saved server.
               </p>
             </section>
           )

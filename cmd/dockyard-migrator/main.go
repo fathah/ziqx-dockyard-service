@@ -32,11 +32,18 @@ func run() error {
 	path := flag.String("config", "/etc/dockyard/config.json", "root-owned Dockyard policy file")
 	project := flag.String("source-project", "", "inspect the project's active release and mounts")
 	folder := flag.String("destination-folder", "", "check the destination folder and inventory")
+	request := preparationFlags()
 	version := flag.Bool("version", false, "print the build version")
 	versionJSON := flag.Bool("version-json", false, "print machine-readable build metadata")
 	flag.Parse()
 	if *version || *versionJSON {
 		return buildinfo.Print(os.Stdout, *versionJSON)
+	}
+	if request.operation != "" {
+		if flag.NArg() != 0 || *project != "" || *folder != "" {
+			return errors.New("MIGRATION_REQUEST_INVALID")
+		}
+		return request.run(*path, os.Stdin, os.Stdout)
 	}
 	if flag.NArg() != 0 || (*project == "") == (*folder == "") {
 		return errors.New("choose -source-project or -destination-folder")

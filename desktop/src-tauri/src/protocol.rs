@@ -430,7 +430,7 @@ fn domains_ok(d: &[String]) -> bool {
                 })
         })
 }
-fn service_name(s: &str) -> bool {
+pub(crate) fn service_name(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 128
         && s.as_bytes()[0].is_ascii_alphanumeric()

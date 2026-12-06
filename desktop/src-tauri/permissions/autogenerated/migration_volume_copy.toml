@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-migration-volume-copy"
+description = "Enables the migration_volume_copy command without any pre-configured scope."
+commands.allow = ["migration_volume_copy"]
+
+[[permission]]
+identifier = "deny-migration-volume-copy"
+description = "Denies the migration_volume_copy command without any pre-configured scope."
+commands.deny = ["migration_volume_copy"]

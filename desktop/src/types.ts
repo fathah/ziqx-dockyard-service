@@ -119,6 +119,7 @@ export type Profile = {
   ssh_port?: number | null;
   ssh_fingerprint?: string | null;
 };
+export type SavedServer = { id: string; profile: Profile };
 export type SetupPreview = {
   id: string;
   server_ip: string;
@@ -134,6 +135,7 @@ export type Session = {
   unlocked: boolean;
   profile: Profile | null;
   jobs: string[];
+  server_account?: string | null;
   enrolled?: boolean;
   /** Epoch ms until which the away lock is skipped. */
   stay_until?: number | null;

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-migration-database-inspect"
+description = "Enables the migration_database_inspect command without any pre-configured scope."
+commands.allow = ["migration_database_inspect"]
+
+[[permission]]
+identifier = "deny-migration-database-inspect"
+description = "Denies the migration_database_inspect command without any pre-configured scope."
+commands.deny = ["migration_database_inspect"]

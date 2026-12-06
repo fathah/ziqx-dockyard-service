@@ -4,14 +4,14 @@ A Tauri 2 desktop control room with a Rust API client and a bundled React interf
 
 ## Run on this Mac
 
-Desktop **0.1.16** bundles VPS service **0.7.43**. Install the server update on both VPSs to use **Server details → Migration** for a read-only preflight.
+Desktop bundles the VPS service version recorded in [`VERSION`](../VERSION) and its standalone migration helper. **Server details → Migration** can install and check that helper on either saved VPS.
 
 Use **Services → Pull & update → Seamless updates** for a stateless frontend or API with a Compose healthcheck. Dockyard keeps its replica count, checks all replacements and switches traffic before retiring the old group. Other services keep running. An internal API without a direct domain needs the opt-in [HAProxy integration](../docs/HAPROXY_UPDATES.md). Server updates are installed separately through **Server details → Updates** and leave application containers running.
 
-The local Apple Silicon build is **0.1.16**, in `releases/dockyard-0.1.16/Dockyard.app`. To open that build, run this command from the repository root.
+The local Apple Silicon build is **0.1.21**, in `releases/dockyard-0.1.21/Dockyard.app`. To open that build, run this command from the repository root.
 
 ```sh
-open desktop/releases/dockyard-0.1.16/Dockyard.app
+open desktop/releases/dockyard-0.1.21/Dockyard.app
 ```
 
 Quit any previously opened Dockyard instance first so the single-instance guard does not bring an older build to the foreground. This local artifact uses an ad-hoc signature; it is not notarized for distribution.
@@ -33,11 +33,54 @@ Requirements: macOS 12+, Node 22.12+ or 24+, Rust 1.88+, and Xcode Command Line 
 
 For development: `npm run desktop:dev`. For a browser-only visual preview: `npm run build && npm run preview`, then open `http://127.0.0.1:1420/`. A browser preview cannot enroll, read your API, or submit writes. Frontend assets and icons are bundled; no CDN, remote fonts, analytics, or desktop auto-update service is used.
 
-## Project migration preflight
+## Manage multiple servers
 
-In **Server details → Migration**, use **Connect destination** to import the second VPS's enrollment into a separate Keychain entry. Both VPSs need a Dockyard build with migration preflight support and enrollments with `deploy.read` and the server-wide `compose.admin` grant. Select a running managed Compose project and choose **Run preflight**.
+Open **Server details → Manage Servers → Add server** to import the enrollment for another VPS running Dockyard. The existing enrollment stays saved. Each server keeps its own credentials, pending requests, and tracked jobs in macOS Keychain.
 
-The report shows the active release, observed persistent mounts, and known destination folder, project, and domain conflicts. The companion `dockyard-migrator` release binary provides the same host-side checks through `-source-project <id>` or `-destination-folder <folder>`. This release stage is read-only. Shared database dependencies, volume ownership and other writers, restore verification, and traffic cutover are separate migration steps.
+Use the **Server** picker above the workspace navigation to switch servers. Dockyard verifies the selected connection before switching. Accepted jobs continue on the VPS that owns them. From the lock screen, **Switch server** lets you choose another enrollment if the current VPS is unreachable.
+
+## Stage a service on another server
+
+1. Switch to the source server and open **Server details → Migration**. Choose another saved VPS as the destination.
+2. Select **Check both servers**. Use **Set up migrator** wherever setup is required. Desktop verifies the enrolled SSH host key, Dockyard certificate, server identity and helper checksum. Each server needs a pinned SSH enrollment, root SSH access, Python 3, and a server-wide key with `compose.admin`, `deploy.read` and `deploy.environment`. The bundled executable targets Linux x86-64. Setup installs only the helper and runs its readiness check.
+3. Choose the running managed project and its Compose service. Select **Copy and verify** and review the source and destination in the native confirmation. For a multi-service project, the copy includes the shared Compose and environment files. Active release inputs, any independently deployed service revision, editable project files and saved draft inputs are preserved separately. Secret contents travel over the two pinned SSH connections through native memory. Desktop displays a receipt with filenames and a SHA-256 fingerprint.
+4. Use **Verify existing copy** to compare the current source against the files read back from the destination, including after reopening Desktop. Repeating a copy reuses a matching verified snapshot. A new source configuration gets a new snapshot. Missing, unreadable or unsupported required environment references block verification.
+
+The destination keeps the configuration under its Dockyard state directory in `migration-staging/<fingerprint>/`. The migrator opens Dockyard project metadata read-only.
+
+### Copy a service's Docker volumes
+
+1. In **Migration**, select the saved destination, running project and Compose service. Choose **Check both servers** and use **Set up migrator** wherever prompted.
+2. Under **Docker volumes**, choose **Inspect volumes**. Each row shows the mount points and whether the selected service owns the entire named volume. The migrator checks Compose ownership, local storage options and Docker consumers, including stopped containers. Shared PostgreSQL, external or shared volumes, subpaths and host bind mounts are excluded.
+3. Choose **Copy and verify volume**, or use the group action for several eligible volumes. Keep Desktop open and unlocked while it relays the stream over both pinned SSH connections. Docker may pull the digest-pinned Python Official Image on first use. Temporary workers mount source data read-only and restore into a freshly named, detached destination volume. Destination space, source changes, and the restored file tree are checked before Desktop shows a receipt.
+4. **Verify existing volume** compares the current source with an independent read of its staged copy. The destination keeps a private receipt in its Dockyard state directory under `migration-volume-staging`. It identifies the service, release, source and destination volumes, entry count, logical file bytes and SHA-256. A changed source can be copied again to a separate volume. After an interruption, retry from the same screen to restart that volume’s transfer. Earlier verified volumes remain available.
+
+Verification covers file contents, names, permissions, numeric ownership, modification times, links, and supported extended attributes. Special files, external hard links and unsupported metadata block verification. A live copy is valid for the files observed during that run. Concurrent and subsequent writes, application transactions and consistency across multiple volumes require coordination before a future cutover. The application continues to use the original volumes and traffic routes. Shared PostgreSQL requires its own database migration.
+
+**Project conflicts and persistent mounts → Run preflight** also shows the project-wide mount inventory and known destination conflicts on agents with migration preflight support. Configuration staging uses the independent helper and works without updating the running agent.
+
+## Copy a project database
+
+1. In **Server details → Migration**, select the saved destination and source project. Check both migrators and install the bundled helper where prompted.
+2. Under **Project database**, choose **Find source databases**, select the old VPS’s core PostgreSQL or a PostgreSQL container, then choose **List databases**. Pick the one logical database this project needs and select **Stage selected dump**. The source continues serving requests during the snapshot and verification scans.
+3. A verified archive is saved in the destination’s private Dockyard state. **Load saved dumps** lists this project’s snapshots for the selected pair of servers. The receiving database service can be prepared after the dump is staged.
+4. In the project’s existing Compose file on the destination, the PostgreSQL service must be running, accessible through its local Unix socket, and using a writable named volume or persistent directory for its data. Choose **Find project PostgreSQL service**, confirm the service and logical database name, then choose **Restore and verify**. Dockyard can create the named database or restore into an empty, unused one. A populated target, an active client, an ambiguous project, or the original PostgreSQL cluster blocks the restore.
+
+The helper supports PostgreSQL 12 and newer with a compatible dump client. The destination needs the same or a newer PostgreSQL major version, compatible locales and the extensions used by the database. The destination Compose login owns the restored objects. Configure additional login roles and permissions on the destination when the app uses them. Foreign tables and subscriptions require a separate migration.
+
+Dockyard checks the archive SHA-256 on the destination and compares per-table row counts, row-value fingerprints and large-object contents against the source snapshot. The restore runs as one transaction. After an interrupted connection, retry the same saved dump and target to recover or verify the result. Archives are retained under `migration-database-dumps` in the destination state directory.
+
+### Sync writes made after the dump
+
+In **Server details → Migration**, load the saved dump, select its destination Compose service and enter the name of the verified restore. Choose **Sync and verify changes**. You can resume this step after reopening Desktop. Keep the destination database idle and continue sending application writes to the source.
+
+Dockyard scans a repeatable-read source snapshot, transfers the contents of changed tables, and reconciles sequence allocation state and PostgreSQL large objects. The destination validates its previous checkpoint, applies the changes in one transaction and fingerprints the result before commit. It then reads the committed data back in a fresh transaction. An interrupted transfer rolls back. If acknowledgement is lost after commit, the next sync recovers its checkpoint. A changed schema, independent edits on the destination, active destination clients, or a changed materialized view can block the sync. A fresh database restored from a new dump can be used when the schema has changed. For an older restore whose large-object identities cannot be established, restore the saved dump into a fresh staging database.
+
+Desktop checks a fresh source snapshot after commit and makes a second pass if it observes more changes. The result shows the times of the applied snapshot and the last source check. Later writes still go to the source. Plan for full database reads, and for the transfer and destination rewrite of each changed table. A lossless traffic cutover still needs a coordinated handoff of writers.
+
+## Browse database tables and rows
+
+Open **Server details → Databases** on the active server and use **Set up migrator** if prompted. Select the local PostgreSQL instance and logical database, then filter the schema-qualified table list and select a table. The browser reads 50 rows at a time. Primary keys are marked in the column headings. Select a cell to inspect its value, including long values in text pages. Wide tables provide additional column pages. Refresh rows to see newer commits. Each page uses a short read-only transaction and is cleared when you leave the tab, switch servers or lock Desktop.
 
 ## Connect service domains and repair readiness checks
 

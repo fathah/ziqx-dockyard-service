@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-migration-project-cutover"
+description = "Enables the migration_project_cutover command without any pre-configured scope."
+commands.allow = ["migration_project_cutover"]
+
+[[permission]]
+identifier = "deny-migration-project-cutover"
+description = "Denies the migration_project_cutover command without any pre-configured scope."
+commands.deny = ["migration_project_cutover"]

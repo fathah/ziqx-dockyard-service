@@ -394,7 +394,7 @@ pub fn inspect(app: &tauri::AppHandle, request: Request) -> Result<Plan, String>
 }
 
 pub fn binary(app: &tauri::AppHandle, name: &str) -> Result<Vec<u8>, String> {
-    if !matches!(name, "dockyard" | "dockyardctl") {
+    if !matches!(name, "dockyard" | "dockyardctl" | "dockyard-migrator") {
         return Err("Invalid installer binary".into());
     }
     let path = app

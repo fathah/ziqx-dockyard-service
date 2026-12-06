@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-migration-volume-plan"
+description = "Enables the migration_volume_plan command without any pre-configured scope."
+commands.allow = ["migration_volume_plan"]
+
+[[permission]]
+identifier = "deny-migration-volume-plan"
+description = "Denies the migration_volume_plan command without any pre-configured scope."
+commands.deny = ["migration_volume_plan"]

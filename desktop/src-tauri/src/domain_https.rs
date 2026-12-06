@@ -248,6 +248,26 @@ mod tests {
         }
     }
     #[test]
+    fn cutover_probes_the_enrolled_origin_and_requires_2xx() {
+        let host = "api.example.com";
+        for status in [204, 302, 503] {
+            let (url, root, server) = server(status);
+            let port = url::Url::parse(&url).unwrap().port().unwrap();
+            let address = SocketAddr::from(([127, 0, 0, 1], port));
+            let checked = probe_origin(
+                client().add_root_certificate(root),
+                address,
+                host,
+                "/ready?database=1",
+            );
+            assert_eq!(checked.is_ok(), status == 204);
+            let request = server.join().unwrap().to_lowercase();
+            assert!(request.starts_with("get /ready?database=1 http/1.1"));
+            assert!(request.contains(&format!("host: {host}:{port}")));
+            assert!(!request.contains("authorization"));
+        }
+    }
+    #[test]
     fn rejects_untrusted_certificates() {
         let (url, _, server) = server(200);
         let address: SocketAddr = format!(
@@ -267,4 +287,41 @@ mod tests {
         assert_eq!(checked.http_status, None);
         server.join().unwrap();
     }
+}
+
+/// Keep the public Host header and TLS SNI while connecting to the enrolled origin.
+pub(crate) fn migration_origin(
+    ip: std::net::Ipv4Addr,
+    host: &str,
+    path: &str,
+) -> Result<(), String> {
+    probe_origin(client(), SocketAddr::new(IpAddr::V4(ip), 443), host, path)
+}
+fn probe_origin(
+    builder: reqwest::blocking::ClientBuilder,
+    address: SocketAddr,
+    host: &str,
+    path: &str,
+) -> Result<(), String> {
+    if !valid_hostname(host)
+        || path.len() > 2048
+        || !path.starts_with('/')
+        || path.starts_with("//")
+        || path.contains(['\\', '#', '\r', '\n'])
+    {
+        return Err("Invalid project readiness URL.".into());
+    }
+    let ip = address.ip();
+    let http = builder
+        .resolve(host, address)
+        .build()
+        .map_err(|_| "Could not create the origin health check.")?;
+    let response=http.get(format!("https://{host}:{}{path}",address.port())).send().map_err(|_|format!("The TLS readiness check for {host} at {ip} failed. Check the certificate and route."))?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "Readiness for {host} at {ip} returned HTTP {}.",
+            response.status().as_u16()
+        ));
+    }
+    Ok(())
 }

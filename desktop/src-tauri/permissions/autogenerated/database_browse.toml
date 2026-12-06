@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-database-browse"
+description = "Enables the database_browse command without any pre-configured scope."
+commands.allow = ["database_browse"]
+
+[[permission]]
+identifier = "deny-database-browse"
+description = "Denies the database_browse command without any pre-configured scope."
+commands.deny = ["database_browse"]

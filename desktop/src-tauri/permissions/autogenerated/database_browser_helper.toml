@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-database-browser-helper"
+description = "Enables the database_browser_helper command without any pre-configured scope."
+commands.allow = ["database_browser_helper"]
+
+[[permission]]
+identifier = "deny-database-browser-helper"
+description = "Denies the database_browser_helper command without any pre-configured scope."
+commands.deny = ["database_browser_helper"]

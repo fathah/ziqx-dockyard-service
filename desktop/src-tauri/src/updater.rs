@@ -118,6 +118,7 @@ struct Manifest {
     version: String,
     dockyard_sha256: String,
     dockyardctl_sha256: String,
+    dockyard_migrator_sha256: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -260,10 +261,14 @@ fn manifest() -> Result<Manifest, String> {
         || (m.version != "unversioned" && version_parts(&m.version).is_none())
         || !valid_hash(&m.dockyard_sha256)
         || !valid_hash(&m.dockyardctl_sha256)
+        || !valid_hash(&m.dockyard_migrator_sha256)
     {
         return Err("Bundled update manifest has invalid version or checksums".into());
     }
     Ok(m)
+}
+pub(crate) fn migrator_hash() -> Result<String, String> {
+    Ok(manifest()?.dockyard_migrator_sha256)
 }
 // CI publishes each release's Ubuntu binaries with SHA256SUMS to GitHub.
 const RELEASES: &str = "https://api.github.com/repos/fathah/ziqx-dockyard-service/releases/latest";
@@ -361,6 +366,7 @@ fn download_latest_release() -> Result<Build, String> {
         dockyard_sha256: expected("dockyard-linux-amd64").ok_or("SHA256SUMS has no dockyard")?,
         dockyardctl_sha256: expected("dockyardctl-linux-amd64")
             .ok_or("SHA256SUMS has no dockyardctl")?,
+        dockyard_migrator_sha256: expected("dockyard-migrator-linux-amd64").unwrap_or_default(),
     };
     if !valid_hex(&m.source_commit, 40)
         || version_parts(&m.version).is_none()
@@ -422,7 +428,11 @@ fn bundled_binaries(app: &AppHandle) -> Result<Build, String> {
     }
     Ok((agent, ctl, m))
 }
-fn ssh(app: &AppHandle, identity: &SshIdentity, reason: Option<&str>) -> Result<Session, String> {
+pub(crate) fn ssh(
+    app: &AppHandle,
+    identity: &SshIdentity,
+    reason: Option<&str>,
+) -> Result<Session, String> {
     if let Some(reason) = reason {
         native::authenticate_reason(reason)?;
     }
@@ -1055,6 +1065,7 @@ print('ready')
             version: version.into(),
             dockyard_sha256: hash(&agent),
             dockyardctl_sha256: hash(&ctl),
+            dockyard_migrator_sha256: hash(b"migrator"),
         };
         (agent, ctl, manifest)
     }

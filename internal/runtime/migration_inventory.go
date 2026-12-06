@@ -20,21 +20,48 @@ type MigrationMount struct {
 }
 
 func (d Docker) MigrationMounts(ctx context.Context, p model.Project) ([]MigrationMount, error) {
+	containers, names, _, err := d.migrationInventory(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	return summarizeMigrationMounts(containers, names)
+}
+
+// MigrationService resolves logical service names, including independently
+// updated instances, against the same verified active inventory as preflight.
+func (d Docker) MigrationService(ctx context.Context, p model.Project, service string) ([]Container, []byte, string, error) {
+	containers, names, manifest, err := d.migrationInventory(ctx, p)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	if _, err = summarizeMigrationMounts(containers, names); err != nil {
+		return nil, nil, "", err
+	}
+	selected := slices.DeleteFunc(containers, func(c Container) bool {
+		return names[c.Config.Labels["com.docker.compose.service"]] != service
+	})
+	if !slices.ContainsFunc(selected, func(c Container) bool { return c.State.Running }) {
+		return nil, nil, "", model.Fail("MIGRATION_RUNNING_COMPOSE_REQUIRED")
+	}
+	return selected, manifest, d.composeName(p, p.Active), nil
+}
+
+func (d Docker) migrationInventory(ctx context.Context, p model.Project) ([]Container, map[string]string, []byte, error) {
 	release, ok := p.Current()
 	if !ok || !p.NativeCompose() || p.State != "running" {
-		return nil, model.Fail("MIGRATION_RUNNING_COMPOSE_REQUIRED")
+		return nil, nil, nil, model.Fail("MIGRATION_RUNNING_COMPOSE_REQUIRED")
 	}
 	_, manifest, err := nativeRelease(d.Config, p, release)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	expected, err := nativeServices(manifest)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	containers, err := d.nativeNamespaceContainers(ctx, p, p.Active)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	names := make(map[string]string, len(expected))
 	for service := range expected {
@@ -42,21 +69,21 @@ func (d Docker) MigrationMounts(ctx context.Context, p model.Project) ([]Migrati
 	}
 	for service, instance := range p.ServiceInstances {
 		if err := ValidateServiceInstance(d.Config, p, instance); err != nil {
-			return nil, err
+			return nil, nil, nil, err
 		}
 		if _, ok := expected[service]; !ok || names[instance.Name] != "" && instance.Name != service {
-			return nil, model.Uncertain("SERVICE_IDENTITY_UNKNOWN")
+			return nil, nil, nil, model.Uncertain("SERVICE_IDENTITY_UNKNOWN")
 		}
 		current := slices.DeleteFunc(slices.Clone(containers), func(c Container) bool {
 			return c.Config.Labels["com.docker.compose.service"] != instance.Name
 		})
 		if !instanceIdentity(instance, current) {
-			return nil, model.Uncertain("SERVICE_IDENTITY_CHANGED")
+			return nil, nil, nil, model.Uncertain("SERVICE_IDENTITY_CHANGED")
 		}
 		delete(names, service)
 		names[instance.Name] = service
 	}
-	return summarizeMigrationMounts(containers, names)
+	return containers, names, manifest, nil
 }
 
 func summarizeMigrationMounts(containers []Container, names map[string]string) ([]MigrationMount, error) {

@@ -34,34 +34,48 @@ use zeroize::Zeroizing;
 const SERVICE: &str = "com.ziqx.dockyard.enrollment.v1";
 const ACCOUNT: &str = "primary";
 
-static CREDENTIALS: std::sync::OnceLock<std::sync::Mutex<crate::credential_cache::CredentialCache>> = std::sync::OnceLock::new();
+static CREDENTIALS: std::sync::OnceLock<
+    std::sync::Mutex<crate::credential_cache::CredentialCache>,
+> = std::sync::OnceLock::new();
 fn cache() -> &'static std::sync::Mutex<crate::credential_cache::CredentialCache> {
     CREDENTIALS.get_or_init(Default::default)
 }
 fn options(service: &str, account: &str) -> security_framework::passwords::PasswordOptions {
-    let mut options = security_framework::passwords::PasswordOptions::new_generic_password(service, account);
+    let mut options =
+        security_framework::passwords::PasswordOptions::new_generic_password(service, account);
     options.set_access_synchronized(Some(false));
     options
 }
 pub fn credential_load(service: &str, account: &str) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
-    cache().lock().map_err(|_| "Credential cache unavailable")?.read(service, account, || {
-        with_prompt(|| match security_framework::passwords::generic_password(options(service, account)) {
-            Ok(bytes) => Ok(Some(Zeroizing::new(bytes))),
-            Err(e) if e.code() == -25300 => Ok(None),
-            Err(_) => Err("Keychain access was denied. Unlock Dockyard again to retry".into()),
+    cache()
+        .lock()
+        .map_err(|_| "Credential cache unavailable")?
+        .read(service, account, || {
+            with_prompt(|| {
+                match security_framework::passwords::generic_password(options(service, account)) {
+                    Ok(bytes) => Ok(Some(Zeroizing::new(bytes))),
+                    Err(e) if e.code() == -25300 => Ok(None),
+                    Err(_) => {
+                        Err("Keychain access was denied. Unlock Dockyard again to retry".into())
+                    }
+                }
+            })
         })
-    })
 }
 pub fn credential_save(service: &str, account: &str, data: &[u8]) -> Result<(), String> {
     let mut values = cache().lock().map_err(|_| "Credential cache unavailable")?;
-    with_prompt(|| security_framework::passwords::set_generic_password_options(data, options(service, account)))
-        .map_err(|_| "macOS Keychain could not save the credential")?;
+    with_prompt(|| {
+        security_framework::passwords::set_generic_password_options(data, options(service, account))
+    })
+    .map_err(|_| "macOS Keychain could not save the credential")?;
     values.set(service, account, Some(Zeroizing::new(data.to_vec())));
     Ok(())
 }
-fn credential_delete(service: &str, account: &str) -> Result<(), String> {
+pub fn credential_delete(service: &str, account: &str) -> Result<(), String> {
     let mut values = cache().lock().map_err(|_| "Credential cache unavailable")?;
-    match with_prompt(|| security_framework::passwords::delete_generic_password_options(options(service, account))) {
+    match with_prompt(|| {
+        security_framework::passwords::delete_generic_password_options(options(service, account))
+    }) {
         Ok(()) => (),
         Err(e) if e.code() == -25300 => (),
         Err(_) => return Err("Keychain could not remove the credential".into()),
