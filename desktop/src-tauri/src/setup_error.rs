@@ -164,6 +164,13 @@ pub fn installer_line(line: &str, phase: &str) -> Option<String> {
         let code = v.get("code")?.as_str()?;
         let path = v.get("path").and_then(Value::as_str).unwrap_or("");
         return Some(match code {
+            "caddy_candidate_diff" | "caddy_live_diff" | "caddy_disk_diff" | "caddy_reload_diff" => caddy_difference(code, path, phase),
+            "caddy_live_changed" => advice("Caddy changed during the listener update", "Caddy rejected the update because its running configuration changed after verification.".into(), "Finish the other Caddy change on the destination, then resume this saved installation.", None, phase),
+            "caddy_admin_update" => {
+                let status = path.parse::<u16>().ok().filter(|n| (300..600).contains(n)).map(|n| format!(" (HTTP {n})")).unwrap_or_default();
+                advice("Caddy refused the private listener", format!("The destination Caddy admin API rejected the listener update{status}."), "Review the destination Caddy admin settings and service log, then resume this installation.", None, phase)
+            }
+            "caddy_admin_uncertain" => advice("Caddy’s listener update needs verification", "The SSH-side installer lost the Caddy admin response while moving to the private socket.".into(), "Resume this saved installation to verify the running configuration before trying the update again.", None, phase),
             "path_owner" | "path_writable" | "path_symlink" | "path_type" | "file_conflict" => path_error(code, path, phase),
             "command_failed" | "command_timeout" => command_error(v.get("tool").and_then(Value::as_str).unwrap_or(""), code == "command_timeout", phase),
             "disk_full" => advice("The VPS has run out of disk space", "Setup could not save an installation file.".into(), "Free disk space on the VPS without deleting project data, then resume this saved installation.", Some("df -h".into()), phase),
@@ -175,6 +182,32 @@ pub fn installer_line(line: &str, phase: &str) -> Option<String> {
     }
     line.strip_prefix("DOCKYARD_FAILED:")
         .map(|reason| legacy(reason, phase))
+}
+
+fn caddy_difference(code: &str, section: &str, phase: &str) -> String {
+    let section = match section {
+        "http" => "HTTP routes or server settings",
+        "tls" => "TLS settings",
+        "admin" => "admin API settings",
+        "storage" => "storage settings",
+        "logging" => "logging settings",
+        _ => "server configuration",
+    };
+    let (title, message, action) = match code {
+        "caddy_candidate_diff" => ("The proposed Caddyfile would change the destination configuration",
+            format!("The saved Caddyfile and the proposed Dockyard configuration produce different {section}."),
+            "Review the destination Caddyfile and its imports, including /etc/caddy/dockyard/*.caddy, before resuming."),
+        "caddy_live_diff" => ("Running Caddy settings differ from the destination Caddyfile",
+            format!("The destination Caddy admin API and /etc/caddy/Caddyfile report different {section}."),
+            "Preserve the running sites and reconcile the destination Caddyfile and its imports with the active configuration before resuming."),
+        "caddy_disk_diff" => ("The destination configuration changed during setup",
+            format!("Caddy reported different {section} when Dockyard rechecked the on-disk configuration."),
+            "Finish the destination configuration edit and review its imports, then resume this setup."),
+        _ => ("The Caddy reload could not be verified",
+            format!("After activation, the destination Caddy admin API reported different {section} from the reviewed configuration."),
+            "Check the running destination sites and the Caddyfile backup in this installation’s private staging directory before retrying."),
+    };
+    advice(title, message, action, None, phase)
 }
 
 fn command_error(tool: &str, timeout: bool, phase: &str) -> String {
@@ -206,7 +239,10 @@ fn legacy(reason: &str, phase: &str) -> String {
         "existing Docker Compose needs an operator upgrade to 2.30 or newer" => ("Docker Compose needs an upgrade", "This server has an older or unsupported Docker Compose version.", "Upgrade Docker Compose to version 2.30 or newer on the VPS, then resume this saved installation."),
         "existing container runtime requires manual Docker installation" => ("Docker needs manual preparation", "Setup found an existing container runtime and cannot safely install Docker automatically.", "Ask your server administrator to install a compatible Docker Engine and Compose without disturbing existing services, then resume."),
         "Docker signing key mismatch" => ("Docker download could not be trusted", "The downloaded repository key did not match Docker’s expected signing key.", "Ask your server administrator to check the repository and network connection. Resume only after the cause is resolved."),
-        "Caddy routes would change; manual preparation required" | "live Caddy routes differ from disk; manual reconciliation required" | "Caddyfile changed during setup" | "Caddy reload outcome is uncertain; preserve existing containers and reconcile manually" => ("Caddy configuration needs review", "Caddy’s saved configuration and running routes could not be safely reconciled.", "Ask your server administrator to reconcile the Caddyfile and live configuration while preserving existing routes, then resume this same installation."),
+        "Caddy routes would change; manual preparation required" => return caddy_difference("caddy_candidate_diff", "", phase),
+        "live Caddy routes differ from disk; manual reconciliation required" => return caddy_difference("caddy_live_diff", "", phase),
+        "Caddy reload outcome is uncertain; preserve existing containers and reconcile manually" => return caddy_difference("caddy_reload_diff", "", phase),
+        "Caddyfile changed during setup" => ("The destination Caddyfile changed during setup", "The bytes in /etc/caddy/Caddyfile differ from the saved installation snapshot or the reviewed edit.", "Review the destination Caddyfile and the receipt’s Caddyfile.before backup before resuming."),
         "custom Caddy admin directive requires manual preparation" | "custom Caddy admin configuration requires manual preparation" | "custom Caddy admin endpoint requires manual setup" | "cannot verify live Caddy configuration" | "Caddy admin socket unavailable" | "invalid live Caddy configuration" | "invalid admin directive" | "invalid Caddy global options" | "unterminated Caddy string" | "unsafe Caddy runtime directory" | "unsafe Caddy runtime owner" => ("Caddy’s private connection needs preparation", "Setup could not safely configure or verify Caddy’s private admin connection.", "Ask your server administrator to review Caddy’s configuration and service, then resume this saved installation."),
         "custom SSH configuration prevents a restricted connector; manual preparation required" | "existing dockyard-link account requires manual review" | "invalid connector account" | "unsafe SSH home" => ("SSH configuration needs review", "Setup could not create the restricted API connection safely.", "Ask your server administrator to review the dockyard-link account and effective SSH policy, then resume this saved installation."),
         "Dockyard did not remain active" => ("Dockyard could not stay running", "The server service stopped after installation.", "Ask your server administrator to review Dockyard’s service log and configuration, then resume this saved installation."),
@@ -281,5 +317,21 @@ mod tests {
                 .contains("secret"));
         }
         assert!(installer_line("DOCKYARD_ERROR:not-json-secret", "").is_none());
+    }
+
+    #[test]
+    fn caddy_checks_distinguish_proposal_disk_live_and_activation() {
+        for (code, old, title) in [
+            ("caddy_candidate_diff", "Caddy routes would change; manual preparation required", "proposed Caddyfile"),
+            ("caddy_live_diff", "live Caddy routes differ from disk; manual reconciliation required", "Running Caddy settings"),
+            ("caddy_disk_diff", "Caddyfile changed during setup", "changed during setup"),
+            ("caddy_reload_diff", "Caddy reload outcome is uncertain; preserve existing containers and reconcile manually", "reload could not be verified"),
+        ] {
+            let line = format!(r#"DOCKYARD_ERROR:{{"code":"{code}","path":"http"}}"#);
+            let error = installer_line(&line, "caddy").unwrap();
+            assert!(error.contains(title) && error.contains("HTTP routes"));
+            assert!(legacy(old, "caddy").contains(title));
+            assert!(!installer_line(&line.replace("http", "private-customer-value"), "caddy").unwrap().contains("private-customer-value"));
+        }
     }
 }

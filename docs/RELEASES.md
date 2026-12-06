@@ -29,6 +29,15 @@ sudo install -o root -g root -m 0755 dockyardctl-linux-amd64 /usr/local/bin/dock
 
 Then follow [installation and credentials](INSTALL.md). The daemon requires Linux/root, Docker Compose, Caddy and private policy/credentials before it can start. The downloaded operator client runs as a regular user with its authorized credentials.
 
+## 0.7.50 · Desktop 0.1.26 — unreleased
+
+- Migration groups app files, a project database and Docker volumes into separate tasks. Database snapshots, restores and catch-up each have their own step. Returning to a task retains selections and results for the current project and destination.
+- Database discovery retries the same local PostgreSQL login through `template1` when the default maintenance database is unavailable. The updated helper identifies socket, login, client and catalog failures and skips the server-wide volume scan for services with no mounts or only excluded mount types. **Set up migrator** installs this helper independently on each server.
+
+## Desktop 0.1.25
+
+- Fixed a VPS setup failure on Caddy’s default static site. Setup compares both previews using the same filename and verifies the active configuration against the real Caddyfile. Existing 0.1.24 setups can resume with their saved credentials. The setup log identifies which Caddy comparison stopped and which configuration section differed.
+
 ## Desktop 0.1.24
 
 - VPS setup uploads large files in chunks and resumes at a verified byte offset. **Setup log** shows the filename, progress, and any transfer error. Pending installations from previous builds can resume with the same saved credentials and matching bundled server binaries.

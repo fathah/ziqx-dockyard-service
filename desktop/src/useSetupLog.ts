@@ -7,7 +7,12 @@ type Transfer = {
   bytes: number;
   total: number;
 };
-export type SetupProgress = { id: string; phase: string; transfer?: Transfer };
+export type SetupProgress = {
+  id: string;
+  phase: string;
+  transfer?: Transfer;
+  caddy_recovery?: boolean;
+};
 const limit = 80;
 const key = (id: string) => `dockyard.setup-log.v1.${id}`;
 const validId = (id?: string): id is string =>
@@ -75,8 +80,16 @@ export function useSetupLog(pendingId?: string) {
         append("Started setup attempt");
       }
       const t = event.transfer;
-      const state = t ? `${event.phase}/${t.file}/${t.state}` : event.phase;
-      const text = t ? transferText(t) : phaseLabel;
+      const state = t
+        ? `${event.phase}/${t.file}/${t.state}`
+        : event.caddy_recovery
+          ? "caddy_recovery"
+          : event.phase;
+      const text = t
+        ? transferText(t)
+        : event.caddy_recovery
+          ? "Using the updated Caddy check with this saved installation"
+          : phaseLabel;
       setTransfer(t ? text : "");
       if (state !== current.last) {
         append(text);

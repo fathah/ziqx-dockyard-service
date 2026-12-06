@@ -1,0 +1,380 @@
+.migration-workspace {
+  container-type: inline-size;
+  color: var(--ink);
+  min-width: 0;
+}
+.migration-workspace [hidden] {
+  display: none !important;
+}
+.migration-workspace h3 {
+  font-size: 16px;
+}
+.migration-workspace h4 {
+  font-size: 14px;
+  margin: 0;
+}
+.migration-workspace p {
+  line-height: 1.5;
+}
+.migration-workspace code,
+.migration-workspace .mono {
+  overflow-wrap: anywhere;
+}
+.migration-heading,
+.migration-context,
+.migration-context > span,
+.migration-caption,
+.migration-ok,
+.migration-success > strong {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.migration-heading {
+  justify-content: space-between;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.migration-heading h2 {
+  font-size: 21px;
+  margin: 0 0 4px;
+}
+.migration-setup {
+  max-width: 840px;
+  display: grid;
+  gap: 20px;
+  padding-top: 20px;
+}
+.migration-route {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 12px;
+  align-items: stretch;
+}
+.migration-server {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 14px 16px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fafafb;
+}
+.migration-server strong {
+  font-size: 15px;
+}
+.migration-server > span,
+.migration-context small {
+  color: #5c6069;
+  font-size: 12px;
+}
+.migration-server .migration-caption {
+  color: #434955;
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: 3px;
+}
+.migration-route-arrow {
+  align-self: center;
+  color: #656b76;
+}
+.migration-field,
+.migration-workspace .migration-field {
+  display: grid;
+  gap: 5px;
+  max-width: 36rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+.migration-workspace select,
+.migration-workspace input:not([type="radio"]) {
+  min-height: 34px;
+  width: 100%;
+  min-width: 0;
+  padding: 5px 9px;
+  border: 1px solid #c9cbd2;
+  border-radius: 6px;
+  color: var(--ink);
+  background-color: white;
+  font: inherit;
+  font-weight: 400;
+}
+.migration-readiness {
+  display: grid;
+  gap: 12px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.migration-readiness ul {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-width: 36rem;
+}
+.migration-readiness li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 5px 12px;
+}
+.migration-readiness li strong {
+  font-size: 12px;
+  font-weight: 600;
+}
+.migration-readiness li p,
+.migration-readiness li button {
+  grid-column: 1 / -1;
+  justify-self: start;
+}
+.migration-readiness li p {
+  color: #963d2f;
+}
+.migration-ok,
+.migration-success > strong {
+  color: #216342;
+}
+.migration-workspace .controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+}
+.migration-context {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  padding: 12px 0;
+  margin-top: 13px;
+  border-block: 1px solid var(--line);
+}
+.migration-context strong {
+  overflow-wrap: anywhere;
+}
+.migration-context small {
+  font-weight: 400;
+  margin-left: 5px;
+}
+.migration-context > span {
+  color: #535965;
+  font-size: 13px;
+  flex-wrap: wrap;
+}
+.migration-workarea {
+  display: grid;
+  grid-template-columns: 195px minmax(0, 1fr);
+  gap: 24px;
+  padding: 20px 0 6px;
+}
+.migration-tasknav {
+  display: flex;
+  flex-direction: column;
+  align-self: start;
+  gap: 4px;
+}
+.migration-tasknav button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 10px;
+  text-align: left;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 7px;
+}
+.migration-tasknav button[aria-current],
+.migration-db-steps button[aria-current] {
+  color: #075ba8;
+  background: #eaf3fd;
+  border-color: #cbdff3;
+}
+.migration-tasknav button:hover:enabled,
+.migration-db-steps button:hover:enabled {
+  background: #f1f5fa;
+}
+.migration-tasknav span,
+.migration-services label > span {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.migration-tasknav strong,
+.migration-services strong {
+  font-size: 13px;
+}
+.migration-tasknav small,
+.migration-services small {
+  color: #626874;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.migration-taskbody {
+  min-width: 0;
+  border-left: 1px solid var(--line);
+  padding-left: 24px;
+}
+.migration-taskbody > section,
+.migration-workspace .migration-result,
+.migration-db,
+.migration-db-stage {
+  display: grid;
+  align-content: start;
+  align-items: start;
+  justify-content: stretch;
+  gap: 12px;
+  min-width: 0;
+  margin: 0;
+  color: var(--ink);
+  font: inherit;
+}
+.migration-taskbody h3 + p,
+.migration-db-stage > h4 + p {
+  margin-top: -6px;
+}
+.migration-taskbody p {
+  max-width: 72ch;
+}
+.migration-taskbody button,
+.migration-preflight > button {
+  justify-self: start;
+}
+.migration-services {
+  min-inline-size: 0;
+  border: 0;
+  margin: 2px 0;
+  padding: 0;
+}
+.migration-services legend {
+  font-weight: 600;
+  margin-bottom: 7px;
+  padding: 0;
+}
+.migration-services > div {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(155px, 100%), 1fr));
+  gap: 7px;
+}
+.migration-services label {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 7px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  cursor: pointer;
+}
+.migration-services label.selected {
+  border-color: #81afe0;
+  background: #f2f7fd;
+}
+.migration-services input[type="radio"] {
+  width: auto;
+  margin: 0;
+  accent-color: var(--brand);
+}
+.migration-services strong {
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.migration-db-steps {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin: 2px 0 3px;
+}
+.migration-db-steps button {
+  padding: 6px 9px;
+  border: 1px solid var(--line);
+  background: white;
+  border-radius: 6px;
+  font-size: 12px;
+}
+.migration-db-stage .migration-field {
+  max-width: 32rem;
+}
+.migration-workspace .migration-notice,
+.migration-workspace .migration-attention,
+.migration-workspace .migration-success {
+  display: grid;
+  gap: 6px;
+  border-radius: 7px;
+  border: 1px solid #edd0c6;
+  background: #fff7f3;
+  color: #793825;
+  padding: 12px 14px;
+  overflow-wrap: anywhere;
+}
+.migration-workspace .migration-notice p {
+  color: inherit;
+}
+.migration-workspace .migration-attention {
+  color: #795210;
+  border-color: #ead6ac;
+  background: #fffaf0;
+}
+.migration-workspace .migration-success {
+  border-color: #cbe1d4;
+  background: #f4faf6;
+  color: #244c36;
+}
+.migration-workspace details summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.migration-workspace details[open] > summary {
+  margin-bottom: 8px;
+}
+.migration-preflight {
+  margin-top: 20px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.migration-preflight > * + *,
+.migration-preflight > .migration-result {
+  margin-top: 10px;
+}
+.migration-workspace .migration-progress {
+  margin: 14px 0 0;
+  padding: 9px 12px;
+  color: #18598d;
+  background: #f1f7ff;
+  border-radius: 6px;
+}
+@container (max-width: 700px) {
+  .migration-workarea {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+  .migration-tasknav {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+  .migration-tasknav button {
+    padding: 7px 9px;
+  }
+  .migration-tasknav small {
+    display: none;
+  }
+  .migration-taskbody {
+    border-left: 0;
+    padding-left: 0;
+  }
+}
+@container (max-width: 500px) {
+  .migration-route {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+  .migration-route-arrow {
+    display: none;
+  }
+  .migration-server {
+    padding: 10px 12px;
+  }
+}

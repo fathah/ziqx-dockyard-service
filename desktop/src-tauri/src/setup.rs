@@ -536,6 +536,7 @@ pub fn material(
         server_id,
         binary(app, "dockyard")?,
         binary(app, "dockyardctl")?,
+        INSTALLER.as_bytes(),
     )
 }
 fn material_with_binaries(
@@ -543,6 +544,7 @@ fn material_with_binaries(
     server_id: &str,
     agent: Vec<u8>,
     ctl: Vec<u8>,
+    installer: &[u8],
 ) -> Result<(Enrollment, Receipt), String> {
     if plan.created.elapsed() > Duration::from_secs(600) {
         return Err("Setup review expired. Reconnect and inspect again".into());
@@ -620,7 +622,7 @@ fn material_with_binaries(
         ("fingerprint.key".into(),format!("{}\n",random_secret()).into_bytes()),("config.json".into(),serde_json::to_vec_pretty(&config).map_err(|_| "Policy encoding failed")?),
         ("server.json".into(),serde_json::to_vec(&json!({"server_ip":plan.request.server_ip,"ssh_port":plan.request.ssh_port,"host_sha256":plan.host,"installation_id":plan.id})).unwrap()),
         ("ssh.pub".into(),public.into_bytes()),("dockyard.service".into(),include_bytes!("../../../deploy/dockyard.service").to_vec()),
-        ("install.py".into(),include_bytes!("../../installer/install.py").to_vec()),("dockyard".into(),agent),("dockyardctl".into(),ctl)
+        ("install.py".into(),installer.to_vec()),("dockyard".into(),agent),("dockyardctl".into(),ctl)
     ]);
     let hashes: BTreeMap<_, _> = files
         .iter()
@@ -666,6 +668,88 @@ pub fn resume_connection(app: &tauri::AppHandle, receipt: &Receipt) -> Result<Ss
     )?
     .0)
 }
+
+// This shipped installer used different filenames for its Caddy previews.
+// Only substitute the Caddy step in memory for receipts pinned to that build.
+// All other code comes from the verified receipt, including its manifest
+// checks, the installation lock, credential handling, and recovery markers.
+const LEGACY_CADDY_INSTALLER: &str =
+    "a7e9115109a2c5b4b2a203add00d1ef158dce8a4b31a45f1a4dbe64832024a5f";
+const INSTALLER: &str = include_str!("../../installer/install.py");
+
+fn caddy_section(script: &str) -> Option<(&str, &str, &str)> {
+    let start = script.find("\ndef prepare_caddy(stage):\n")?;
+    let (before, rest) = script.split_at(start);
+    let end = rest.find("\ndef configure_ssh(stage):\n")?;
+    let (caddy, after) = rest.split_at(end);
+    Some((before, caddy, after))
+}
+
+fn caddy_recovery_script(receipt: &Receipt) -> Result<Option<String>, String> {
+    let Some(file) = receipt
+        .files
+        .iter()
+        .find(|f| f.name == "install.py" && f.hash == LEGACY_CADDY_INSTALLER)
+    else {
+        return Ok(None);
+    };
+    let invalid = "The saved installer could not be verified for Caddy recovery.";
+    let old = STANDARD
+        .decode(file.data.as_deref().ok_or(invalid)?)
+        .map_err(|_| invalid)?;
+    if hex::encode(Sha256::digest(&old)) != LEGACY_CADDY_INSTALLER {
+        return Err(invalid.into());
+    }
+    let (before, _, after) =
+        caddy_section(std::str::from_utf8(&old).map_err(|_| invalid)?).ok_or(invalid)?;
+    let (_, caddy, _) = caddy_section(INSTALLER).ok_or(invalid)?;
+    Ok(Some([before, caddy, after].concat()))
+}
+
+fn start_installer(
+    session: &SshSession,
+    stage: &str,
+    recovery: Option<&str>,
+) -> Result<ssh2::Channel, String> {
+    session.set_timeout(60_000);
+    let mut channel = session
+        .channel_session()
+        .map_err(|_| "Cannot open installer channel")?;
+    channel
+        .handle_extended_data(ssh2::ExtendedData::Merge)
+        .map_err(|_| "Cannot read installer progress")?;
+    if let Some(script) = recovery {
+        // Execute only after the full input and existing staged installer match
+        // their expected digests. Keep __file__ pointing to the original kit.
+        const RUN: &str = r#"import hashlib,pathlib,sys
+p=pathlib.Path(sys.argv[1])
+data=sys.stdin.buffer.read(524289)
+digest=lambda data: hashlib.sha256(data).hexdigest()
+if len(data)>524288 or digest(data)!=sys.argv[2] or digest(p.read_bytes())!=sys.argv[3]:
+    sys.exit("DOCKYARD_FAILED:staged file checksum mismatch")
+sys.argv=[str(p)]
+exec(compile(data,str(p),"exec"),{"__name__":"__main__","__file__":str(p)})"#;
+        let hash = hex::encode(Sha256::digest(script.as_bytes()));
+        let command =
+            format!("python3 -I -c '{RUN}' {stage}/install.py {hash} {LEGACY_CADDY_INSTALLER}");
+        channel
+            .exec(&command)
+            .map_err(|_| "Cannot start saved setup recovery")?;
+        channel.write_all(script.as_bytes()).map_err(|_| {
+            "Sending the Caddy recovery check was interrupted. Resume this saved setup."
+        })?;
+        channel
+            .send_eof()
+            .map_err(|_| "The Caddy recovery transfer was interrupted. Resume this saved setup.")?;
+    } else {
+        channel
+            .exec(&format!("python3 {stage}/install.py"))
+            .map_err(|_| "Cannot start the server installer")?;
+    }
+    session.set_timeout(1000);
+    Ok(channel)
+}
+
 pub fn apply(
     app: &tauri::AppHandle,
     session: &SshSession,
@@ -724,16 +808,14 @@ pub fn apply(
         exec(session,"if ! command -v python3 >/dev/null; then DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null 2>&1 && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3 >/dev/null 2>&1; fi")?;
         session.set_timeout(15000);
     }
-    let mut channel = session
-        .channel_session()
-        .map_err(|_| "Cannot open installer channel")?;
-    session.set_timeout(1000);
-    channel
-        .exec(&format!("python3 {stage}/install.py"))
-        .map_err(|_| "Cannot start the server installer")?;
-    channel
-        .handle_extended_data(ssh2::ExtendedData::Merge)
-        .map_err(|_| "Cannot read installer progress")?;
+    let recovery = caddy_recovery_script(receipt)?;
+    if recovery.is_some() {
+        let _ = app.emit(
+            "setup-progress",
+            json!({"id": receipt.id, "phase": "verify", "caddy_recovery": true}),
+        );
+    }
+    let mut channel = start_installer(session, &stage, recovery.as_deref())?;
     let deadline = Instant::now() + Duration::from_secs(2400);
     let mut pending = Vec::new();
     let mut total = 0usize;
@@ -1014,7 +1096,9 @@ mod tests {
     fn generated_kit_matches_saved_enrollment_and_survives_restart() {
         let plan = test_plan();
         let id = format!("vps-{}", plan.id);
-        let (e, r) = material_with_binaries(&plan, &id, vec![1], vec![2]).unwrap();
+        let (e, r) =
+            material_with_binaries(&plan, &id, vec![1], vec![2], INSTALLER.as_bytes()).unwrap();
+        assert!(caddy_recovery_script(&r).unwrap().is_none());
         e.validate().unwrap();
         crate::tls::configuration(&e).unwrap();
         let bytes = Zeroizing::new(serde_json::to_vec(&r).unwrap());
@@ -1105,18 +1189,18 @@ mod tests {
         };
         assert!(r.validate().is_err());
     }
-    #[test]
-    #[ignore = "starts a disposable local Docker/OpenSSH fixture; never uses a VPS or Keychain"]
-    fn pinned_ssh_connector_and_bounded_tunnel() {
-        use std::process::Command;
-        struct Container(String);
-        impl Drop for Container {
-            fn drop(&mut self) {
-                let _ = Command::new("docker").args(["rm", "-f", &self.0]).output();
-            }
+    struct SshFixture(String);
+    impl Drop for SshFixture {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("docker")
+                .args(["rm", "-f", &self.0])
+                .output();
         }
+    }
+    fn ssh_fixture() -> (SshFixture, SshSession, String, u16) {
+        use std::process::Command;
         let name = format!("dockyard-ssh-test-{}", uuid::Uuid::new_v4().simple());
-        let guard = Container(name.clone());
+        let guard = SshFixture(name.clone());
         let started = Command::new("docker")
             .args([
                 "run",
@@ -1157,6 +1241,112 @@ mod tests {
         session
             .userauth_password("root", "dockyard-fixture-only")
             .unwrap();
+        (guard, session, pin, port)
+    }
+
+    #[test]
+    #[ignore = "rehearses a saved 0.1.24 setup on a disposable Ubuntu/OpenSSH/Caddy container"]
+    fn stock_caddy_resumes_from_the_original_receipt_and_preserves_live_drift() {
+        let (_guard, session, pin, port) = ssh_fixture();
+        exec(
+            &session,
+            include_str!("../../tests/ssh/setup_caddy_fixture.sh"),
+        )
+        .unwrap();
+        let legacy_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../installer/testdata/install-0.1.24.py.gz");
+        let old = std::process::Command::new("gzip")
+            .arg("-dc")
+            .arg(legacy_path)
+            .output()
+            .unwrap();
+        assert!(old.status.success());
+        assert_eq!(
+            hex::encode(Sha256::digest(&old.stdout)),
+            LEGACY_CADDY_INSTALLER
+        );
+        let resources = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/ubuntu");
+        let binary = |name: &str| std::fs::read(resources.join(name)).map_err(|e| e.to_string());
+        let mut plan = test_plan();
+        plan.host = pin;
+        plan.request.server_ip = "127.0.0.1".into();
+        plan.request.ssh_port = port;
+        let (_, receipt) = material_with_binaries(
+            &plan,
+            "vps-caddy",
+            binary("dockyard").unwrap(),
+            binary("dockyardctl").unwrap(),
+            &old.stdout,
+        )
+        .unwrap();
+        let stage = receipt.stage();
+        // The SSH fixture provisioned the same restricted account up front.
+        exec(
+            &session,
+            &format!(
+                "install -d -m 0700 {stage} && install -m 0600 /dev/null {stage}/ssh-user-created"
+            ),
+        )
+        .unwrap();
+        upload::upload(&session, &receipt, binary, |_| {}).unwrap();
+        let run = |recovery| {
+            let mut ch = start_installer(&session, &stage, recovery).unwrap();
+            session.set_timeout(60_000);
+            let mut output = String::new();
+            ch.read_to_string(&mut output).unwrap();
+            ch.wait_close().unwrap();
+            (ch.exit_status().unwrap(), output)
+        };
+        let welcome = || {
+            exec(&session, "python3 -c 'import urllib.request; print(urllib.request.urlopen(\"http://127.0.0.1/\").read().decode().strip())'").unwrap()
+        };
+        let (status, failure) = run(None);
+        assert_ne!(status, 0);
+        assert!(
+            failure.contains("Caddy routes would change; manual preparation required"),
+            "{failure}"
+        );
+        assert_eq!(welcome().trim(), "fixture welcome");
+        let script = caddy_recovery_script(&receipt).unwrap().unwrap();
+        let (original_before, _, original_after) =
+            caddy_section(std::str::from_utf8(&old.stdout).unwrap()).unwrap();
+        let (before, _, after) = caddy_section(&script).unwrap();
+        assert_eq!((before, after), (original_before, original_after));
+        let (status, result) = run(Some(&script));
+        assert_eq!(status, 0, "{result}");
+        assert!(result.contains("DOCKYARD_STAGE:complete"));
+        assert_eq!(welcome().trim(), "fixture welcome");
+        let digest = exec(&session, &format!("sha256sum {stage}/install.py")).unwrap();
+        assert!(digest.starts_with(LEGACY_CADDY_INSTALLER));
+        let saved_disk = exec(&session, "sha256sum /etc/caddy/Caddyfile").unwrap();
+        // Introduce a running-only route via the real private Caddy API.
+        exec(&session, r#"set -eu
+cat >/tmp/live-only.Caddyfile <<'CADDY'
+{
+    admin unix//run/caddy/admin.sock|0600
+}
+:80 {
+    respond "live-only"
+}
+CADDY
+caddy reload --config /tmp/live-only.Caddyfile --adapter caddyfile --address unix//run/caddy/admin.sock >/dev/null 2>&1"#).unwrap();
+        let (status, drift) = run(Some(&script));
+        assert_ne!(status, 0);
+        assert!(
+            drift.contains("\"code\":\"caddy_live_diff\"") && drift.contains("\"path\":\"http\""),
+            "{drift}"
+        );
+        assert_eq!(welcome().trim(), "live-only");
+        assert_eq!(
+            exec(&session, "sha256sum /etc/caddy/Caddyfile").unwrap(),
+            saved_disk
+        );
+    }
+
+    #[test]
+    #[ignore = "starts a disposable local Docker/OpenSSH fixture; never uses a VPS or Keychain"]
+    fn pinned_ssh_connector_and_bounded_tunnel() {
+        let (guard, session, pin, port) = ssh_fixture();
         let probe = exec(&session, &format!("printf 'Provider welcome'; {PROBE}")).unwrap();
         let inspection = inspect_output(&probe).unwrap();
         assert_eq!(inspection.version, "22.04");
@@ -1215,8 +1405,14 @@ CADDY
         plan.request.ssh_port = port;
         plan.host = pin;
         let destination_id = format!("vps-{}", plan.id);
-        let (enrollment, receipt) =
-            material_with_binaries(&plan, &destination_id, agent.clone(), ctl.clone()).unwrap();
+        let (enrollment, receipt) = material_with_binaries(
+            &plan,
+            &destination_id,
+            agent.clone(),
+            ctl.clone(),
+            INSTALLER.as_bytes(),
+        )
+        .unwrap();
         upload::tests::verify_recovery(&session, &receipt, &agent, &ctl);
         let sftp = session.sftp().unwrap();
         for (source, destination) in [

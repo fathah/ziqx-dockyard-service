@@ -1,7 +1,20 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import {
+  ArrowLeft,
+  ArrowRight,
+  CheckCircle2,
+  Database,
+  Files,
+  HardDrive,
+  Server,
+} from "lucide-react";
 import Button from "./Button";
 import MigrationDatabases from "./MigrationDatabases";
+import MigrationServicePicker, {
+  routedService,
+} from "./MigrationServicePicker";
 import MigrationVolumes from "./MigrationVolumes";
+import "./MigrationWorkspace.css";
 import * as api from "./api";
 import type { Profile, Project, SavedServer, Service } from "./types";
 
@@ -24,6 +37,28 @@ const sourceBlockers: Record<string, string> = {
   DOCKER_UNAVAILABLE: "The source Docker inventory could not be read.",
 };
 
+const tasks = [
+  {
+    id: "files",
+    name: "App files",
+    detail: "Compose and environment",
+    Icon: Files,
+  },
+  {
+    id: "database",
+    name: "Database",
+    detail: "PostgreSQL rows and tables",
+    Icon: Database,
+  },
+  {
+    id: "volumes",
+    name: "Docker volumes",
+    detail: "Files stored by a service",
+    Icon: HardDrive,
+  },
+] as const;
+type Task = "setup" | (typeof tasks)[number]["id"];
+
 export default function ServerMigration({
   source,
   activeServer,
@@ -37,17 +72,28 @@ export default function ServerMigration({
   const [destinationId, setDestinationId] = useState("");
   const [project, setProject] = useState("");
   const [loading, setLoading] = useState(true);
+  const [projectError, setProjectError] = useState("");
+  const [projectAttempt, setProjectAttempt] = useState(0);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [report, setReport] = useState<api.MigrationPreflight | null>(null);
-  const [services, setServices] = useState<string[]>([]);
+  const [task, setTask] = useState<Task>("setup");
+  const panel = useRef<HTMLElement>(null);
+  const previousTask = useRef<Task>("setup");
+  const [checksOpen, setChecksOpen] = useState(false);
+  const [checkError, setCheckError] = useState("");
+  const [services, setServices] = useState<Service[] | null>(null);
+  const [serviceError, setServiceError] = useState("");
+  const [serviceAttempt, setServiceAttempt] = useState(0);
   const [service, setService] = useState("");
   const [helpers, setHelpers] = useState<
     Partial<Record<api.MigratorSide, api.MigratorStatus | string>>
   >({});
   const [receipt, setReceipt] = useState<api.MigrationReceipt | null>(null);
   const [checkedAt, setCheckedAt] = useState("");
-  const destinations = servers.filter(({ id, setup_id }) => id !== activeServer && !setup_id);
+  const destinations = servers.filter(
+    ({ id, setup_id }) => id !== activeServer && !setup_id,
+  );
   const destination = destinations.find(({ id }) => id === destinationId);
   const selected = projects?.find((p) => p.id === project);
   const release = selected?.slots[selected.active_slot ?? ""]?.id;
@@ -56,9 +102,24 @@ export default function ServerMigration({
     const status = helpers[side];
     return typeof status === "object" && status.state === "ready";
   });
+  useEffect(() => {
+    if (
+      previousTask.current !== task &&
+      (previousTask.current === "setup" || task === "setup")
+    ) {
+      const selector =
+        task === "setup"
+          ? ".migration-heading h2"
+          : ".migration-tasknav [aria-current]";
+      panel.current?.querySelector<HTMLElement>(selector)?.focus();
+    }
+    previousTask.current = task;
+  }, [task]);
 
   useEffect(() => {
     let active = true;
+    setLoading(true);
+    setProjectError("");
     void api
       .read<{ projects: Project[] }>({ kind: "projects" })
       .then(
@@ -71,7 +132,7 @@ export default function ServerMigration({
             );
         },
         (cause) => {
-          if (active) setError(String(cause));
+          if (active) setProjectError(String(cause));
         },
       )
       .finally(() => {
@@ -80,7 +141,7 @@ export default function ServerMigration({
     return () => {
       active = false;
     };
-  }, []);
+  }, [projectAttempt]);
 
   useEffect(() => {
     let active = true;
@@ -94,26 +155,32 @@ export default function ServerMigration({
       .then(
         ({ services }) => {
           if (!active) return;
-          const names = [
-            ...new Set(
+          const choices = [
+            ...new Map(
               services
                 .filter((s) => s.slot === selected.active_slot)
-                .map((s) => s.name),
-            ),
-          ].sort();
-          setServices(names);
-          if (names.length === 1) setService(names[0]);
-          if (!names.length)
-            setError("Dockyard found no services in the active release.");
+                .map((s) => [s.name, s]),
+            ).values(),
+          ].sort((a, b) => a.name.localeCompare(b.name));
+          setServices(choices);
+          const route = routedService(selected);
+          setService(
+            choices.length === 1
+              ? choices[0].name
+              : (choices.find((s) => s.name === route)?.name ?? ""),
+          );
         },
         (cause) => {
-          if (active) setError(String(cause));
+          if (active) {
+            setServices([]);
+            setServiceError(String(cause));
+          }
         },
       );
     return () => {
       active = false;
     };
-  }, [selected]);
+  }, [selected, serviceAttempt]);
 
   function clearResult() {
     setReceipt(null);
@@ -125,7 +192,6 @@ export default function ServerMigration({
     install = false,
   ) {
     if (!activeServer || !destination) return;
-    clearResult();
     setBusy(install ? "Setting up the migrator…" : "Checking migrators…");
     try {
       for (const side of check) {
@@ -176,243 +242,413 @@ export default function ServerMigration({
 
   async function inspect() {
     if (!project || !destination) return;
+    setChecksOpen(true);
     setBusy("Checking project conflicts and mounts…");
-    setError("");
+    setCheckError("");
     setReport(null);
     try {
       setReport(await api.migrationPreflight(project, destination.id));
     } catch (cause) {
-      setError(String(cause));
+      setCheckError(String(cause));
     } finally {
       setBusy("");
     }
   }
 
+  const changeContext = () => {
+    setChecksOpen(false);
+    setCheckError("");
+    setReport(null);
+    clearResult();
+  };
+  const chooseService = (name: string) => {
+    setService(name);
+    clearResult();
+  };
+  const projectName =
+    selected?.app_id || selected?.adoption?.source_name || selected?.id;
+  const canPrepare = Boolean(activeServer && destination && selected && ready);
+  const inSetup = task === "setup";
+  const changing = Boolean(busy);
+  const picker = (volumes: boolean) =>
+    serviceError ? (
+      <div role="alert" className="migration-notice">
+        <strong>Services could not be loaded</strong>
+        <p>{serviceError}</p>
+        <Button
+          className="button small"
+          disabled={changing}
+          onClick={() => {
+            setServiceError("");
+            setServices(null);
+            setServiceAttempt((a) => a + 1);
+          }}
+        >
+          Retry loading services
+        </Button>
+      </div>
+    ) : (
+      <MigrationServicePicker
+        services={services}
+        value={service}
+        routed={selected && routedService(selected)}
+        onChange={chooseService}
+        disabled={changing}
+        volumes={volumes}
+      />
+    );
+
   return (
-    <section className="panel service-migration">
-      <h2>Service migration</h2>
-      <p className="muted">
-        Stage configuration, Docker volumes, and a PostgreSQL database on another server while {source.name} serves traffic.
-      </p>
-      <dl className="facts">
-        <dt>Source server</dt>
-        <dd>
-          {source.name} ({source.server_ip || source.server_id})
-        </dd>
-      </dl>
-      <label>
-        Destination server
-        <select
-          value={destination?.id ?? ""}
-          disabled={!!busy || !destinations.length}
-          onChange={(e) => {
-            setDestinationId(e.currentTarget.value);
-            setHelpers({});
-            setReport(null);
-            clearResult();
-          }}
-        >
-          <option value="">
-            {destinations.length
-              ? "Select a saved server"
-              : "Add a server in Manage Servers"}
-          </option>
-          {destinations.map(({ id, profile }) => (
-            <option key={id} value={id}>
-              {profile.name} · {profile.server_ip || profile.server_id}
-            </option>
-          ))}
-        </select>
-      </label>
-      {destination && (
-        <section className="migration-result" aria-label="Migrator readiness">
-          <h3>Migrator readiness</h3>
-          <p className="muted">
-            Dockyard checks the helper on each VPS over its saved SSH
-            connection. Setup installs the helper independently of the running
-            Dockyard service.
+    <section
+      ref={panel}
+      className="panel migration-workspace"
+      aria-label="Project migration"
+    >
+      <header className="migration-heading">
+        <div>
+          <h2 tabIndex={-1}>Migrate a project</h2>
+          <p>
+            Prepare a copy on another server while {source.name} serves traffic.
           </p>
-          <dl className="facts">
-            {sides.map((side) => {
-              const host = side === "source" ? source : destination.profile;
-              const value = helpers[side];
-              return (
-                <div className="migration-host" key={side}>
-                  <dt>
-                    {side === "source" ? "Source" : "Destination"} · {host.name}
-                  </dt>
-                  <dd>
-                    {typeof value === "string"
-                      ? value
-                      : value?.state === "ready"
-                        ? "Ready"
-                        : value
-                          ? "Setup required"
-                          : "Awaiting check"}
-                    {typeof value === "object" &&
-                      value.state === "setup_required" && (
-                        <Button
-                          type="button"
-                          className="button"
-                          disabled={!!busy}
-                          onClick={() => void checkHelpers([side], true)}
-                        >
-                          Set up migrator on {host.name}
-                        </Button>
-                      )}
-                  </dd>
-                </div>
-              );
-            })}
-          </dl>
+        </div>
+        {!inSetup && (
           <Button
-            type="button"
-            className="button"
-            disabled={!!busy}
-            onClick={() => void checkHelpers(sides)}
+            className="button small"
+            disabled={changing}
+            onClick={() => setTask("setup")}
           >
-            Check both servers
+            <ArrowLeft size={14} /> Change selection
           </Button>
-        </section>
-      )}
-      <label>
-        Project
-        <select
-          value={project}
-          disabled={!!busy || loading || !projects?.length}
-          onChange={(e) => {
-            setProject(e.currentTarget.value);
-            setServices([]);
-            setService("");
-            setReport(null);
-            clearResult();
-          }}
-        >
-          <option value="">
-            {loading
-              ? "Loading projects…"
-              : projects?.length
-                ? "Select a project"
-                : "No running managed Compose projects"}
-          </option>
-          {projects?.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.app_id || p.id} · {p.environment} · {p.id}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        Compose service
-        <select
-          value={service}
-          disabled={!!busy || !services.length}
-          onChange={(e) => {
-            setService(e.currentTarget.value);
-            clearResult();
-          }}
-        >
-          <option value="">Select a service</option>
-          {services.map((name) => (
-            <option key={name} value={name}>
-              {name}
-            </option>
-          ))}
-        </select>
-      </label>
-      {service && destination && (
-        <section className="migration-result">
-          <h3>Configuration copy</h3>
-          <p className="muted">
-            Includes the shared Compose file, main and named environment files,
-            the service’s recorded configuration, and any saved draft. The
-            destination stores a private copy outside its live projects.
-          </p>
-          <div className="controls">
-            <Button
-              type="button"
-              className="button primary"
-              disabled={!!busy || !ready || !release}
-              onClick={() => void prepare(false)}
-            >
-              Copy and verify
-            </Button>
-            <Button
-              type="button"
-              className="button"
-              disabled={!!busy || !ready || !release}
-              onClick={() => void prepare(true)}
-            >
-              Verify existing copy
-            </Button>
+        )}
+      </header>
+      {inSetup ? (
+        <section className="migration-setup" aria-label="Project and servers">
+          <div className="migration-route">
+            <div className="migration-server">
+              <span className="migration-caption">
+                <Server size={15} /> Source server
+              </span>
+              <strong>{source.name}</strong>
+              <span>{source.server_ip || source.server_id}</span>
+            </div>
+            <ArrowRight
+              className="migration-route-arrow"
+              size={18}
+              aria-hidden="true"
+            />
+            <label className="migration-server">
+              <span className="migration-caption">
+                <Server size={15} /> Destination server
+              </span>
+              <select
+                value={destination?.id ?? ""}
+                disabled={changing || !destinations.length}
+                onChange={(e) => {
+                  setDestinationId(e.currentTarget.value);
+                  setHelpers({});
+                  changeContext();
+                }}
+              >
+                <option value="">
+                  {destinations.length
+                    ? "Choose a saved server"
+                    : "Add a server in Manage Servers"}
+                </option>
+                {destinations.map(({ id, profile }) => (
+                  <option key={id} value={id}>
+                    {profile.name} · {profile.server_ip || profile.server_id}
+                  </option>
+                ))}
+              </select>
+            </label>
           </div>
+          <label className="migration-field">
+            Project
+            <select
+              value={project}
+              disabled={changing || loading || !projects?.length}
+              onChange={(e) => {
+                setProject(e.currentTarget.value);
+                setServices(null);
+                setService("");
+                setServiceError("");
+                changeContext();
+              }}
+            >
+              <option value="">
+                {loading
+                  ? "Loading projects…"
+                  : projects?.length
+                    ? "Choose a project"
+                    : "No running Compose projects"}
+              </option>
+              {projects?.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.app_id || p.adoption?.source_name || p.id} ·{" "}
+                  {p.environment}
+                </option>
+              ))}
+            </select>
+          </label>
+          {projectError && (
+            <div role="alert" className="migration-notice">
+              <p>{projectError}</p>
+              <Button
+                className="button small"
+                disabled={changing}
+                onClick={() => setProjectAttempt((a) => a + 1)}
+              >
+                Retry loading projects
+              </Button>
+            </div>
+          )}
+          {destination && (
+            <div className="migration-readiness">
+              <div>
+                <h3>Server readiness</h3>
+                <p>Check that each server has the migration helper.</p>
+              </div>
+              <ul>
+                {sides.map((side) => {
+                  const host = side === "source" ? source : destination.profile;
+                  const value = helpers[side];
+                  const ok =
+                    typeof value === "object" && value.state === "ready";
+                  return (
+                    <li key={side}>
+                      <span>{host.name}</span>
+                      <strong className={ok ? "migration-ok" : ""}>
+                        {ok ? (
+                          <>
+                            <CheckCircle2 size={14} />
+                            Ready
+                          </>
+                        ) : typeof value === "string" ? (
+                          "Check failed"
+                        ) : value ? (
+                          "Setup required"
+                        ) : (
+                          "Awaiting check"
+                        )}
+                      </strong>
+                      {typeof value === "string" && <p role="alert">{value}</p>}
+                      {typeof value === "object" &&
+                        value.state === "setup_required" && (
+                          <Button
+                            className="button small"
+                            disabled={changing}
+                            onClick={() => void checkHelpers([side], true)}
+                          >
+                            Set up migrator on {host.name}
+                          </Button>
+                        )}
+                    </li>
+                  );
+                })}
+              </ul>
+              {ready && !project && <p>Choose a project above to continue.</p>}
+              <div className="controls">
+                <Button
+                  className={ready ? "button small" : "button primary"}
+                  disabled={changing || !activeServer}
+                  onClick={() => void checkHelpers(sides)}
+                >
+                  {ready ? "Recheck servers" : "Check both servers"}
+                </Button>
+                {ready && (
+                  <Button
+                    className="button primary"
+                    disabled={changing || !canPrepare}
+                    onClick={() => setTask("files")}
+                  >
+                    Continue to migration <ArrowRight size={15} />
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
         </section>
+      ) : (
+        selected &&
+        destination && (
+          <div className="migration-context">
+            <strong>
+              {projectName} <small>{selected.environment}</small>
+            </strong>
+            <span>
+              {source.name} <ArrowRight size={14} aria-label="to" />{" "}
+              {destination.profile.name}
+            </span>
+          </div>
+        )
       )}
-      {busy && <p role="status">{busy}</p>}
-      {error && (
-        <p className="alert error" role="alert">
-          {error}
+      {canPrepare && destination && selected && activeServer && (
+        <div className="migration-workarea" hidden={inSetup}>
+          <nav className="migration-tasknav" aria-label="Migration tasks">
+            {tasks.map(({ id, name, detail, Icon }) => (
+              <button
+                type="button"
+                key={id}
+                aria-current={task === id ? "page" : undefined}
+                disabled={changing}
+                onClick={() => setTask(id)}
+              >
+                <Icon size={18} aria-hidden="true" />
+                <span>
+                  <strong>{name}</strong>
+                  <small>{detail}</small>
+                </span>
+              </button>
+            ))}
+          </nav>
+          <div className="migration-taskbody">
+            <section hidden={task !== "files"} aria-label="App files">
+              <h3>Copy app files</h3>
+              <p>
+                Copy the shared Compose file, environment files, and the
+                selected service’s release settings to a private staging folder
+                on {destination.profile.name}.
+              </p>
+              {picker(false)}
+              {service && (
+                <div className="controls">
+                  <Button
+                    className="button primary"
+                    disabled={changing || !release}
+                    onClick={() => void prepare(false)}
+                  >
+                    Copy and verify files
+                  </Button>
+                  <Button
+                    className="button small"
+                    disabled={changing || !release}
+                    onClick={() => void prepare(true)}
+                  >
+                    Verify existing copy
+                  </Button>
+                </div>
+              )}
+              {error && (
+                <div className="migration-notice" role="alert">
+                  <strong>File verification stopped</strong>
+                  <p>{error}</p>
+                </div>
+              )}
+              {receipt && (
+                <div className="migration-success" role="status">
+                  <strong>
+                    <CheckCircle2 size={16} /> App files verified
+                  </strong>
+                  <p>
+                    {receipt.files.length} files for {receipt.service} matched
+                    on {destination.profile.name} at {checkedAt}.
+                  </p>
+                  <details>
+                    <summary>Verified files and checksum</summary>
+                    <ul>
+                      {receipt.files.map((f) => (
+                        <li key={f}>
+                          <code>{f}</code>
+                        </li>
+                      ))}
+                    </ul>
+                    <p>
+                      Source release <code>{receipt.release}</code>
+                    </p>
+                    <p>
+                      SHA-256 <code>{receipt.digest}</code>
+                    </p>
+                  </details>
+                  <Button
+                    className="button small"
+                    disabled={changing}
+                    onClick={() => setTask("database")}
+                  >
+                    Continue to database <ArrowRight size={14} />
+                  </Button>
+                </div>
+              )}
+            </section>
+            <section
+              hidden={task !== "database"}
+              aria-label="Database migration"
+            >
+              <MigrationDatabases
+                key={JSON.stringify([activeServer, destination.id, project])}
+                selection={{
+                  serverAccount: activeServer,
+                  destinationId: destination.id,
+                  project,
+                }}
+                destination={destination.profile.name}
+                source={source.name}
+                ready={ready}
+                busy={changing}
+                setBusy={setBusy}
+              />
+            </section>
+            <section hidden={task !== "volumes"} aria-label="Service volumes">
+              <h3>Copy Docker volumes</h3>
+              <p>
+                Choose the service that stores files on the VPS. Use Database
+                for PostgreSQL tables and rows.
+              </p>
+              {picker(true)}
+              {service && release && (
+                <MigrationVolumes
+                  key={JSON.stringify([
+                    activeServer,
+                    destination.id,
+                    project,
+                    service,
+                    release,
+                  ])}
+                  selection={{
+                    serverAccount: activeServer,
+                    destinationId: destination.id,
+                    project,
+                    service,
+                    release,
+                  }}
+                  destination={destination.profile.name}
+                  ready={ready}
+                  busy={changing}
+                  setBusy={setBusy}
+                  onCheckProject={() => void inspect()}
+                />
+              )}
+            </section>
+          </div>
+        </div>
+      )}
+      {busy && (
+        <p className="migration-progress" role="status">
+          {busy}
         </p>
       )}
-      {receipt && (
-        <section className="migration-result" aria-live="polite">
-          <h3>Configuration verified</h3>
+      {selected && destination && (
+        <details
+          className="migration-preflight"
+          open={checksOpen}
+          onToggle={(e) => setChecksOpen(e.currentTarget.open)}
+        >
+          <summary>Project checks</summary>
           <p>
-            {receipt.files.length} files for <strong>{receipt.service}</strong>{" "}
-            matched on {destination?.profile.name} at {checkedAt}. Traffic is
-            still on {source.name}.
-          </p>
-          <dl className="facts">
-            <dt>Source release</dt>
-            <dd>{receipt.release}</dd>
-            <dt>Snapshot SHA-256</dt>
-            <dd className="mono">{receipt.digest}</dd>
-          </dl>
-          <details>
-            <summary>Verified files</summary>
-            <ul>
-              {receipt.files.map((f) => (
-                <li key={f}>
-                  <code>{f}</code>
-                </li>
-              ))}
-            </ul>
-          </details>
-          <p className="muted">
-            Use Docker volumes below to verify service-owned data.
-          </p>
-        </section>
-      )}
-      {activeServer && destination && project && service && release && (
-        <MigrationVolumes
-          key={JSON.stringify([activeServer, destination.id, project, service, release])}
-          selection={{ serverAccount: activeServer, destinationId: destination.id, project, service, release }}
-          destination={destination.profile.name}
-          ready={ready}
-          busy={!!busy}
-          setBusy={setBusy}
-        />
-      )}
-      {activeServer && destination && project && (
-        <MigrationDatabases key={JSON.stringify([activeServer,destination.id,project])}
-          selection={{serverAccount:activeServer,destinationId:destination.id,project}}
-          destination={destination.profile.name} source={source.name} ready={ready} busy={!!busy} setBusy={setBusy} />
-      )}
-      {project && destination && (
-        <details className="migration-result">
-          <summary>Project conflicts and persistent mounts</summary>
-          <p className="muted">
-            Inspect the running project and the destination’s known domains and
-            folders.
+            Check the project folder, domains, and persistent mounts for
+            conflicts on {destination.profile.name}.
           </p>
           <Button
-            type="button"
-            className="button"
-            disabled={!!busy}
+            className="button small"
+            disabled={changing}
             onClick={() => void inspect()}
           >
-            Run preflight
+            Check project
           </Button>
+          {checkError && (
+            <div className="migration-notice" role="alert">
+              {checkError}
+            </div>
+          )}
           {report && <PreflightResult report={report} />}
         </details>
       )}

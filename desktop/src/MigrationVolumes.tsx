@@ -28,12 +28,14 @@ export default function MigrationVolumes({
   ready,
   busy,
   setBusy,
+  onCheckProject,
 }: {
   selection: api.VolumeSelection;
   destination: string;
   ready: boolean;
   busy: boolean;
   setBusy: (text: string) => void;
+  onCheckProject: () => void;
 }) {
   const [volumes, setVolumes] = useState<api.MigrationVolume[] | null>(null);
   const [results, setResults] = useState<
@@ -104,16 +106,10 @@ export default function MigrationVolumes({
   }
   return (
     <section className="migration-result" aria-label="Docker volumes">
-      <h3>Docker volumes</h3>
-      <p className="muted">
-        Copy service-owned volumes to detached volumes on {destination}. The
-        source keeps running. Each copy covers files that stay stable during
-        transfer. Later writes need another copy.
-      </p>
       <div className="controls">
         <Button
           type="button"
-          className="button"
+          className={volumes === null ? "button primary" : "button small"}
           disabled={busy || !ready}
           onClick={() => void inspect()}
         >
@@ -131,11 +127,33 @@ export default function MigrationVolumes({
         )}
       </div>
       {error && (
-        <p className="alert error" role="alert">
-          {error}
+        <div className="migration-notice" role="alert">
+          <strong>
+            {volumes === null
+              ? "Couldn’t inspect volumes for " + selection.service
+              : "Volume copy stopped"}
+          </strong>
+          <p>{error}</p>
+          {volumes === null && (
+            <Button
+              className="button small"
+              disabled={busy}
+              onClick={onCheckProject}
+            >
+              Check project and mounts
+            </Button>
+          )}
+        </div>
+      )}
+      {volumes?.length === 0 && (
+        <p role="status">{selection.service} has no Docker volumes to copy.</p>
+      )}
+      {eligible.length > 0 && (
+        <p>
+          Eligible volumes are copied to detached storage on {destination}.
+          Files that change after verification need another copy.
         </p>
       )}
-      {volumes?.length === 0 && <p>This service has no Docker mounts.</p>}
       {volumes?.map((v) => {
         const result = v.token ? results[v.token] : undefined;
         return (

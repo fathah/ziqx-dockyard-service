@@ -11,7 +11,7 @@ import os
 import socket
 import sys
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location('installer', Path(__file__).with_name('install.py'))
@@ -113,6 +113,37 @@ class CaddyPreparation(unittest.TestCase):
         self.assertTrue(installer.same_sites(original, only_admin))
         self.assertFalse(installer.same_sites(original, changed))
         self.assertNotIn('admin', original)
+
+    def test_path_sensitive_file_hiding_and_other_config_values_stay_strict(self):
+        for section, original, different in (
+            ('http', {'apps': {'http': {'servers': {'s': {'routes': [{'handle': [{'handler': 'file_server', 'hide': ['private']}]}]}}}}},
+                     {'apps': {'http': {'servers': {'s': {'routes': [{'handle': [{'handler': 'file_server', 'hide': []}]}]}}}}}),
+            ('http', {'apps': {'http': {'servers': {'s': {'routes': [1, 2]}}}}},
+                     {'apps': {'http': {'servers': {'s': {'routes': [2, 1]}}}}}),
+            ('tls', {'apps': {'tls': {}}}, {'apps': {'tls': {'certificates': 'secret'}}}),
+            ('admin', {'admin': {'origins': ['secret']}}, {}),
+            ('admin', {'admin': {'listen': ':2019'}}, {}),
+            ('storage', {}, {'storage': {'secret': 'value'}}),
+        ):
+            with self.subTest(section=section), self.assertRaises(installer.SetupError) as caught:
+                installer.require_caddy_match(original, different, 'caddy_live_diff')
+            report = installer.diagnostic(caught.exception)
+            self.assertEqual(report['path'], section)
+            self.assertNotIn('secret', json.dumps(report))
+        installer.require_caddy_match({}, {'admin': {'listen': installer.SOCKET}}, 'caddy_candidate_diff')
+
+    def test_concurrent_caddy_edits_are_preserved_when_moving_the_listener(self):
+        for live, method, path, body in [
+            ({'apps': {'http': {}}}, 'PUT', '/config/admin', {'listen': installer.SOCKET}),
+            ({'admin': {'origins': ['private']}}, 'POST', '/config/admin/listen', installer.SOCKET),
+        ]:
+            conn = Mock()
+            conn.getresponse.return_value.status = 412
+            with patch.object(installer, 'caddy_connection', return_value=conn):
+                self.assertFalse(installer.move_caddy_listener('localhost:2019', live, '"old-etag"'))
+            conn.request.assert_called_once_with(method, path, json.dumps(body),
+                                                 {'Content-Type': 'application/json', 'If-Match': '"old-etag"'})
+            conn.close.assert_called_once()
 
     @unittest.skipUnless(shutil.which('caddy'), 'requires the real Caddy binary')
     def test_real_adapter_preserves_relative_imports_and_existing_routes(self):

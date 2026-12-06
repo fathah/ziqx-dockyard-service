@@ -199,29 +199,7 @@ def same_sites(before, after):
     return before == after
 
 def live_caddy_config(address):
-    # Fixed private endpoints only, independent of HTTP proxy environment variables.
-    if address in ('unix//run/caddy/admin.sock', SOCKET):
-        class UnixConnection(http.client.HTTPConnection):
-            def connect(self):
-                self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                self.sock.settimeout(10)
-                self.sock.connect('/run/caddy/admin.sock')
-        connection = UnixConnection('localhost', timeout=10)
-    elif address in ('localhost:2019', '127.0.0.1:2019'):
-        connection = http.client.HTTPConnection('127.0.0.1', 2019, timeout=10)
-    else:
-        raise ValueError('custom Caddy admin endpoint requires manual setup')
-    try:
-        connection.request('GET', '/config/')
-        response = connection.getresponse()
-        body = response.read(8 * 1024 * 1024 + 1)
-        if response.status != 200 or len(body) > 8 * 1024 * 1024:
-            raise ValueError('cannot verify live Caddy configuration')
-        result = json.loads(body)
-        if not isinstance(result, dict): raise ValueError('invalid live Caddy configuration')
-        return result
-    finally:
-        connection.close()
+    return caddy_snapshot(address)[0]
 
 def docker_dependencies(stage):
     if not shutil.which('docker'):
@@ -274,21 +252,34 @@ def prepare_caddy(stage):
     if path.stat().st_size > 1024 * 1024: raise ValueError('Caddyfile too large')
     before = stage / 'Caddyfile.before'
     if not before.exists(): write(before, path.read_bytes())
-    candidate = Path('/etc/caddy/.dockyard-desktop.Caddyfile')
-    content = caddy_candidate(before.read_text()).encode()
-    write(candidate, content, 0o600)
-    # The original snapshot is in a different directory: resolve relative imports there using a same-directory copy.
-    snapshot = Path('/etc/caddy/.dockyard-before.Caddyfile')
-    write(snapshot, before.read_bytes(), 0o600)
-    original = json.loads(run(['caddy', 'adapt', '--adapter', 'caddyfile', '--config', str(snapshot)]))
-    proposed = json.loads(run(['caddy', 'adapt', '--adapter', 'caddyfile', '--config', str(candidate)]))
-    if not same_sites(original, proposed): raise ValueError('Caddy routes would change; manual preparation required')
-    run(['caddy', 'validate', '--adapter', 'caddyfile', '--config', str(candidate)])
-    if path.read_bytes() not in (before.read_bytes(), content): raise ValueError('Caddyfile changed during setup')
+    protected(before)
+    if not before.is_file() or before.stat().st_size > 1024 * 1024:
+        raise ValueError('Caddyfile too large')
+    saved = before.read_bytes()
+    content = caddy_candidate(saved.decode()).encode()
+    disk = path.read_bytes()
+    if disk not in (saved, content): raise ValueError('Caddyfile changed during setup')
+
+    # A file_server automatically hides the exact Caddyfile and imports it
+    # loaded. Give both previews the same filename and relative-import base.
+    import tempfile
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix='.dockyard-review-', suffix='.Caddyfile') as review:
+        def preview(data):
+            review.seek(0)
+            review.truncate()
+            review.write(data)
+            review.flush()
+            return adapt_caddyfile(review.name)
+        original, proposed = preview(saved), preview(content)
+        require_caddy_match(original, proposed, 'caddy_candidate_diff')
+        run(['caddy', 'validate', '--adapter', 'caddyfile', '--config', review.name])
+
+    # Compare the running server only with JSON adapted at its real path.
+    # Keep that exact baseline until the reload has been verified.
+    baseline = adapt_caddyfile(path)
     active = subprocess.run(['systemctl', 'is-active', '--quiet', 'caddy']).returncode == 0
     address = 'unix//run/caddy/admin.sock' if Path('/run/caddy/admin.sock').exists() else original.get('admin', {}).get('listen', 'localhost:2019')
-    if active and not same_sites(original, live_caddy_config(address)):
-        raise ValueError('live Caddy routes differ from disk; manual reconciliation required')
+    if active: require_caddy_match(baseline, caddy_snapshot(address)[0], 'caddy_live_diff')
     mkdir('/etc/systemd/system/caddy.service.d', 0o755)
     write('/etc/systemd/system/caddy.service.d/dockyard.conf', b'[Service]\nRuntimeDirectory=caddy\nRuntimeDirectoryMode=0700\n', 0o644)
     import pwd, grp
@@ -305,21 +296,125 @@ def prepare_caddy(stage):
     os.chown(runtime, uid, gid)
     os.chmod(runtime, 0o700)
     run(['systemctl', 'daemon-reload'])
-    if path.read_bytes() != content:
-        # Atomic disk update; preserve the backup and installed state on uncertain reloads.
-        replacement = Path('/etc/caddy/.dockyard-apply.Caddyfile')
-        write(replacement, content, stat.S_IMODE(path.stat().st_mode))
-        os.replace(replacement, path)
-    if active:
-        # If a prior attempt already changed the admin address, use the new socket.
-        if address not in ('localhost:2019', '127.0.0.1:2019', 'unix//run/caddy/admin.sock'):
+    if path.read_bytes() != disk: raise ValueError('Caddyfile changed during setup')
+    require_caddy_match(baseline, adapt_caddyfile(path), 'caddy_disk_diff')
+    changed = disk != content
+    if changed: replace_caddyfile(path, disk, content)
+    try:
+        expected = adapt_caddyfile(path)
+        require_caddy_match(baseline, expected, 'caddy_candidate_diff')
+        if expected.get('admin', {}).get('listen') != SOCKET:
             raise ValueError('custom Caddy admin endpoint requires manual setup')
-        run(['caddy', 'reload', '--adapter', 'caddyfile', '--config', str(path), '--address', address])
-    else:
+        if path.read_bytes() != content: raise ValueError('Caddyfile changed during setup')
+        live, etag = caddy_snapshot(address) if active else (None, None)
+        if active: require_caddy_match(expected, live, 'caddy_live_diff')
+    except Exception:
+        # Reload has not been requested. Restore only our own exact edit.
+        if changed and path.read_bytes() == content: replace_caddyfile(path, content, disk)
+        raise
+
+    if not active:
         run(['systemctl', 'enable', '--now', 'caddy'])
+    elif live != expected or address != 'unix//run/caddy/admin.sock':
+        # All other settings already match. Change only the admin listener so
+        # even a concurrent route edit cannot be replaced by a whole-config load.
+        if not move_caddy_listener(address, live, etag):
+            if changed and path.read_bytes() == content: replace_caddyfile(path, content, disk)
+            raise SetupError('caddy_live_changed')
     if not Path('/run/caddy/admin.sock').exists(): raise ValueError('Caddy admin socket unavailable')
-    if not same_sites(proposed, live_caddy_config('unix//run/caddy/admin.sock')):
-        raise ValueError('Caddy reload outcome is uncertain; preserve existing containers and reconcile manually')
+    running, _ = caddy_snapshot('unix//run/caddy/admin.sock')
+    require_caddy_match(expected, running, 'caddy_reload_diff')
+    if running.get('admin', {}).get('listen') != SOCKET:
+        raise SetupError('caddy_reload_diff', 'admin')
+
+def caddy_connection(address):
+    # Fixed private endpoints only, independent of HTTP proxy environment variables.
+    if address in ('unix//run/caddy/admin.sock', SOCKET):
+        class UnixConnection(http.client.HTTPConnection):
+            def connect(self):
+                self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                self.sock.settimeout(10)
+                self.sock.connect('/run/caddy/admin.sock')
+        return UnixConnection('localhost', timeout=10)
+    elif address in ('localhost:2019', '127.0.0.1:2019'):
+        return http.client.HTTPConnection('127.0.0.1', 2019, timeout=10)
+    else:
+        raise ValueError('custom Caddy admin endpoint requires manual setup')
+
+def caddy_snapshot(address):
+    connection = caddy_connection(address)
+    try:
+        connection.request('GET', '/config/')
+        response = connection.getresponse()
+        body = response.read(8 * 1024 * 1024 + 1)
+        if response.status != 200 or len(body) > 8 * 1024 * 1024:
+            raise ValueError('cannot verify live Caddy configuration')
+        result = json.loads(body)
+        if not isinstance(result, dict): raise ValueError('invalid live Caddy configuration')
+        return result, response.getheader('ETag')
+    finally:
+        connection.close()
+
+def move_caddy_listener(address, live, etag):
+    connection = caddy_connection(address)
+    headers = {'Content-Type': 'application/json'}
+    if etag: headers['If-Match'] = etag
+    # PUT creates an absent key and refuses to overwrite one. For an existing
+    # admin block update only its listen field, keeping every other key intact.
+    if 'admin' in live:
+        method, path, value = 'POST', '/config/admin/listen', SOCKET
+    else:
+        method, path, value = 'PUT', '/config/admin', {'listen': SOCKET}
+    try:
+        connection.request(method, path, json.dumps(value), headers)
+        response = connection.getresponse()
+        if response.status in (409, 412): return False
+        if not 200 <= response.status < 300: raise SetupError('caddy_admin_update', response.status)
+        return True
+    except (OSError, http.client.HTTPException) as error:
+        raise SetupError('caddy_admin_uncertain') from error
+    finally:
+        connection.close()
+
+def adapt_caddyfile(path):
+    config = json.loads(run(['caddy', 'adapt', '--adapter', 'caddyfile', '--config', str(path)]))
+    if not isinstance(config, dict): raise ValueError('invalid live Caddy configuration')
+    return config
+
+def require_caddy_match(expected, actual, code):
+    # Only the admin listener is being moved. Preserve every other setting,
+    # including origins, TLS, route ordering and the file server's hide list.
+    def admin_options(config):
+        return {k: v for k, v in config.get('admin', {}).items() if k != 'listen'}
+    allowed = (None, 'localhost:2019', '127.0.0.1:2019', 'unix//run/caddy/admin.sock', SOCKET)
+    if any(c.get('admin', {}).get('listen') not in allowed for c in (expected, actual)):
+        raise SetupError(code, 'admin')
+    if admin_options(expected) != admin_options(actual): raise SetupError(code, 'admin')
+    if same_sites(expected, actual): return
+    # Only fixed section names enter the log. Route values can contain secrets.
+    for app in ('http', 'tls'):
+        if expected.get('apps', {}).get(app) != actual.get('apps', {}).get(app):
+            raise SetupError(code, app)
+    for key in ('logging', 'storage'):
+        if expected.get(key) != actual.get(key): raise SetupError(code, key)
+    raise SetupError(code, 'other')
+
+def replace_caddyfile(path, expected, content):
+    import tempfile
+    protected(path)
+    metadata = path.stat()
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix='.dockyard-apply-', delete=False) as file:
+        tmp = Path(file.name)
+        try:
+            file.write(content)
+            file.flush()
+            os.fchown(file.fileno(), metadata.st_uid, metadata.st_gid)
+            os.fchmod(file.fileno(), stat.S_IMODE(metadata.st_mode))
+            os.fsync(file.fileno())
+            if path.read_bytes() != expected: raise ValueError('Caddyfile changed during setup')
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
 
 def configure_ssh(stage):
     username = 'dockyard-link'

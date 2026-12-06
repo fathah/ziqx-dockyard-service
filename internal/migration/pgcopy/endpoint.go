@@ -217,6 +217,9 @@ func hostPort(id string) (int, bool) {
 	p, err := strconv.Atoi(s)
 	return p, ok && err == nil && p > 0 && p <= 65535 && strconv.Itoa(p) == s
 }
+func hostEndpoint(port string) Endpoint {
+	return Endpoint{ID: "host-" + port, Name: "VPS core PostgreSQL · " + port, Kind: "host"}
+}
 func (h Host) Sources(ctx context.Context, s Selection) ([]Endpoint, error) {
 	if _, err := h.project(s); err != nil {
 		return nil, err
@@ -235,9 +238,9 @@ func (h Host) Instances(ctx context.Context) ([]Endpoint, error) {
 		if !ok || file.Type()&os.ModeSocket == 0 {
 			continue
 		}
-		id := "host-" + port
-		if _, ok := hostPort(id); ok {
-			out = append(out, Endpoint{ID: id, Name: "VPS core PostgreSQL · " + port, Kind: "host"})
+		ep := hostEndpoint(port)
+		if _, ok := hostPort(ep.ID); ok {
+			out = append(out, ep)
 		}
 	}
 	cs, err := h.containers(ctx)
@@ -398,7 +401,9 @@ func (h Host) pgClient(ctx context.Context, e Endpoint, readOnly, cutover bool, 
 			return nil, fail("ENDPOINT")
 		}
 		base := []string{"-u", "postgres", "--", "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "HOME=/nonexistent", "PGHOST=" + socketDir, "PGPORT=" + strconv.Itoa(p), "PGUSER=postgres", "PGCONNECT_TIMEOUT=8", "PGCLIENTENCODING=UTF8", "PGAPPNAME=dockyard-migrator", "PGOPTIONS=" + opts, "/usr/bin/" + tool}
-		return command(ctx, "/usr/sbin/runuser", append(base, args...)...), nil
+		cmd := command(ctx, "/usr/sbin/runuser", append(base, args...)...)
+		cmd.Dir = "/" // The postgres OS account may not enter root's SSH working directory.
+		return cmd, nil
 	}
 	id, ok := strings.CutPrefix(e.ID, "docker-")
 	if !ok || !hashRX.MatchString(id) {
@@ -426,7 +431,8 @@ type Cluster struct {
 	Recovery bool   `json:"recovery"`
 }
 
-const clusterQuery = `SELECT json_build_object('id',(pg_control_system()).system_identifier::text,'version',current_setting('server_version_num')::int,'recovery',pg_is_in_recovery());`
+const clusterFields = `'id',(pg_control_system()).system_identifier::text,'version',current_setting('server_version_num')::int,'recovery',pg_is_in_recovery()`
+const clusterQuery = `SELECT json_build_object(` + clusterFields + `);`
 
 func (h Host) cluster(ctx context.Context, e Endpoint) (Cluster, error) {
 	var c Cluster
@@ -516,30 +522,42 @@ func (h Host) Catalog(ctx context.Context, s Selection, id string) (Catalog, err
 	return h.catalog(ctx, s, id)
 }
 func (h Host) catalog(ctx context.Context, scope any, id string) (Catalog, error) {
-	var result Catalog
 	e, err := h.instance(ctx, id)
 	if err != nil {
-		return result, err
+		return Catalog{}, err
 	}
-	c, err := h.cluster(ctx, e)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	result, err := h.readCatalog(ctx, e, "postgres")
+	if err == maintenanceUnavailable && ctx.Err() == nil {
+		result, err = h.readCatalog(ctx, e, "template1")
+	}
 	if err != nil {
-		return result, err
-	}
-	result.Cluster = c
-	b, err := h.sql(ctx, e, "postgres", `SELECT coalesce(json_agg(json_build_object('name',datname,'oid',oid::bigint) ORDER BY datname::text COLLATE "C"), '[]') FROM pg_database WHERE datallowconn AND NOT datistemplate;`, true)
-	if err != nil || json.Unmarshal(b, &result.Databases) != nil {
-		return result, fail("CATALOG")
+		return Catalog{}, err
 	}
 	for i, d := range result.Databases {
 		if !validName(d.Name) || d.OID == 0 {
 			return result, fail("CATALOG")
 		}
-		result.Databases[i].Token = sum([]any{scope, id, c.ID, d.OID, d.Name})
+		result.Databases[i].Token = sum([]any{scope, id, result.ID, d.OID, d.Name})
 	}
 	return result, nil
 }
 
 func (h Host) instance(ctx context.Context, id string) (Endpoint, error) {
+	if port, ok := hostPort(id); ok {
+		// Recheck only the selected socket. Reading a core database does not
+		// depend on inspecting all of the server's Docker containers.
+		number := strconv.Itoa(port)
+		info, err := os.Lstat(filepath.Join(socketDir, ".s.PGSQL."+number))
+		if err != nil && !os.IsNotExist(err) {
+			return Endpoint{}, fail("SOCKET")
+		}
+		if err != nil || info.Mode()&os.ModeSocket == 0 {
+			return Endpoint{}, fail("ENDPOINT")
+		}
+		return hostEndpoint(number), nil
+	}
 	eps, err := h.Instances(ctx)
 	if err != nil {
 		return Endpoint{}, err

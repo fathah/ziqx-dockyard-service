@@ -10,6 +10,12 @@ const problems: Record<string, string> = {
   read_only: "Read-only replica",
   older_version: "Older PostgreSQL major version",
 };
+const phases = [
+  ["snapshot", "Source snapshot"],
+  ["restore", "Restore"],
+  ["sync", "Sync changes"],
+] as const;
+type Phase = (typeof phases)[number][0];
 
 export default function MigrationDatabases({
   selection,
@@ -38,6 +44,7 @@ export default function MigrationDatabases({
   const [verified, setVerified] = useState<api.DatabaseRestore | null>(null);
   const [sync, setSync] = useState<api.DatabaseSync | null>(null);
   const [error, setError] = useState("");
+  const [phase, setPhase] = useState<Phase>("snapshot");
   const blocked = busy || !ready;
   const dump = dumps?.find((d) => d.id === dumpId);
   const target = targets?.find((t) => t.id === targetId && !t.problem);
@@ -85,21 +92,21 @@ export default function MigrationDatabases({
     setSync(null);
     setError("");
   }
+  async function loadCatalog(id: string) {
+    pickSource(id);
+    if (id) setCatalog(await api.inspectDatabases(selection, "catalog", id));
+  }
   function listSources() {
     void run("Reading PostgreSQL sources…", async () => {
       pickSource("");
       setSources(null);
       const items = await api.inspectDatabases(selection, "sources");
       setSources(items);
-      if (items.length === 1) pickSource(items[0].id);
+      if (items.length === 1) await loadCatalog(items[0].id);
     });
   }
-  function listDatabases() {
-    void run("Reading the source database catalog…", async () => {
-      setToken("");
-      setCatalog(null);
-      setCatalog(await api.inspectDatabases(selection, "catalog", endpoint));
-    });
+  function listDatabases(id: string) {
+    void run("Reading the source database catalog…", () => loadCatalog(id));
   }
   function stage() {
     if (!selectedDB) return;
@@ -123,9 +130,11 @@ export default function MigrationDatabases({
       );
       setDumps((items) => [a, ...(items ?? []).filter((d) => d.id !== a.id)]);
       pickDump(a.id);
+      setPhase("restore");
     });
   }
   function saved() {
+    setPhase("restore");
     void run("Finding saved project dumps…", async () => {
       const previous = dumpId;
       pickDump("");
@@ -159,13 +168,13 @@ export default function MigrationDatabases({
         setVerified(
           await api.restoreDatabase(selection, dump.id, target, name),
         );
+        setPhase("sync");
       },
     );
   }
 
   function catchUp() {
     if (!dump || !target || !validName) return;
-    setVerified(null);
     setSync(null);
     void run(
       "Comparing the staged database with a fresh source snapshot…",
@@ -193,199 +202,283 @@ export default function MigrationDatabases({
     );
   }
   return (
-    <section className="migration-result" aria-label="Project database">
-      <h3>Project database</h3>
-      <p className="muted">
-        Choose one database on {source}. Its snapshot can come from VPS core
-        PostgreSQL or a PostgreSQL container. Restore it into the PostgreSQL
-        service in this project’s Compose file on {destination}.
+    <section className="migration-db" aria-label="Project database">
+      <h3>Copy a PostgreSQL database</h3>
+      <p>
+        Choose the database this project uses on {source}. Its copy goes into
+        the project’s Compose database on {destination}.
       </p>
-      <div className="controls">
-        <Button className="button" disabled={blocked} onClick={listSources}>
-          Find source databases
-        </Button>
-        <Button className="button" disabled={blocked} onClick={saved}>
-          Load saved dumps
-        </Button>
-      </div>
-      {sources?.length === 0 && (
-        <p>
-          No local PostgreSQL socket or running PostgreSQL container was found
-          on {source}.
-        </p>
-      )}
-      {!!sources?.length && (
-        <>
-          <label>
-            Source PostgreSQL
-            <select
-              disabled={blocked}
-              value={endpoint}
-              onChange={(e) => pickSource(e.currentTarget.value)}
-            >
-              <option value="">Select a PostgreSQL instance</option>
-              {sources.map((ep) => (
-                <option key={ep.id} value={ep.id}>
-                  {ep.kind === "host" ? ep.name : `Docker · ${ep.name}`}
-                </option>
-              ))}
-            </select>
-          </label>
-          <Button
-            className="button"
-            disabled={blocked || !endpoint}
-            onClick={listDatabases}
+      <nav aria-label="Database steps" className="migration-db-steps">
+        {phases.map(([id, label], i) => (
+          <button
+            key={id}
+            type="button"
+            aria-current={phase === id ? "step" : undefined}
+            disabled={
+              blocked || (id === "sync" && (!dump || !target || !validName))
+            }
+            onClick={() => {
+              setError("");
+              setPhase(id);
+            }}
           >
-            List databases
-          </Button>
-        </>
-      )}
-      {catalog && (
-        <>
-          <label>
-            Database to copy
-            <select
-              disabled={blocked || catalog.recovery}
-              value={token}
-              onChange={(e) => setToken(e.currentTarget.value)}
-            >
-              <option value="">Select a database</option>
-              {catalog.databases.map((db) => (
-                <option key={db.token} value={db.token}>
-                  {db.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          {catalog.recovery && (
-            <p>This instance is a replica. Select the source primary.</p>
-          )}
-          <Button
-            className="button primary"
-            disabled={blocked || !selectedDB || catalog.recovery}
-            onClick={stage}
-          >
-            Stage selected dump
-          </Button>
-        </>
-      )}
-      {dumps?.length === 0 && (
-        <p>This project has no saved dumps on {destination}.</p>
-      )}
-      {!!dumps?.length && (
-        <>
-          <label>
-            Saved dump on {destination}
-            <select
-              disabled={blocked}
-              value={dumpId}
-              onChange={(e) => pickDump(e.currentTarget.value)}
-            >
-              <option value="">Select a snapshot</option>
-              {dumps.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.database} · {a.origin} ·{" "}
-                  {new Date(a.captured).toLocaleString()}
-                </option>
-              ))}
-            </select>
-          </label>
-        </>
-      )}
-      {dump && (
-        <>
+            {i + 1}. {label}
+          </button>
+        ))}
+      </nav>
+      {phase === "snapshot" && (
+        <div className="migration-db-stage">
+          <h4>Choose the source database</h4>
           <p>
-            Snapshot verified · {dump.rows.toLocaleString()} rows ·{" "}
-            {dump.tables.toLocaleString()} tables and materialized views ·{" "}
-            {dump.large_objects.toLocaleString()} large objects
+            Select the VPS core instance if the app uses shared PostgreSQL. For
+            a Compose database, select the project’s PostgreSQL container.
           </p>
-          <details>
-            <summary>Dump checksum</summary>
-            <code>{dump.sha256}</code>
-          </details>
-          <p className="muted">
-            The source can keep accepting writes. Changes committed after this
-            snapshot need a final sync before traffic moves.
-          </p>
-          <Button className="button" disabled={blocked} onClick={findTargets}>
-            Find project PostgreSQL service
-          </Button>
-        </>
-      )}
-      {targets?.length === 0 && (
-        <p>
-          No running PostgreSQL service was found in this project’s Compose file
-          on {destination}. The dump is saved. Prepare the project’s database
-          service on that server, then check again.
-        </p>
-      )}
-      {!!targets?.length && (
-        <label>
-          Destination Compose service
-          <select
-            disabled={blocked}
-            value={targetId}
-            onChange={(e) => pickTarget(e.currentTarget.value)}
-          >
-            <option value="">Select a PostgreSQL service</option>
-            {targets.map((t) => (
-              <option disabled={!!t.problem} value={t.id} key={t.id}>
-                {t.compose} / {t.service} · {t.name}
-                {t.problem ? ` · ${problems[t.problem] ?? t.problem}` : ""}
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
-      {target && (
-        <>
-          <label>
-            Destination database name
-            <input
+          <div className="controls">
+            <Button
+              className={sources ? "button small" : "button primary"}
               disabled={blocked}
-              value={name}
-              onChange={(e) => {
-                setName(e.currentTarget.value);
-                setVerified(null);
-                setSync(null);
-                setError("");
-              }}
-            />
-          </label>
-          <p className="muted">
-            Dockyard can create this database or use an empty one with no
-            clients. Restored objects use the Compose PostgreSQL login.
-            Configure any additional roles and grants separately.
+              onClick={listSources}
+            >
+              {sources ? "Refresh instances" : "Find source databases"}
+            </Button>
+            <Button className="button small" disabled={blocked} onClick={saved}>
+              Use a saved snapshot
+            </Button>
+          </div>
+          {sources?.length === 0 && (
+            <p role="status">
+              No local PostgreSQL instances were found on {source}.
+            </p>
+          )}
+          {!!sources?.length && (
+            <label className="migration-field">
+              Source PostgreSQL instance
+              <select
+                disabled={blocked}
+                value={endpoint}
+                onChange={(e) => listDatabases(e.currentTarget.value)}
+              >
+                <option value="">Choose an instance</option>
+                {sources.map((ep) => (
+                  <option key={ep.id} value={ep.id}>
+                    {ep.kind === "host" ? ep.name : "Docker · " + ep.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {catalog && (
+            <>
+              <label className="migration-field">
+                Database to copy
+                <select
+                  disabled={
+                    blocked || catalog.recovery || !catalog.databases.length
+                  }
+                  value={token}
+                  onChange={(e) => setToken(e.currentTarget.value)}
+                >
+                  <option value="">
+                    {catalog.databases.length
+                      ? "Choose a database"
+                      : "No databases available"}
+                  </option>
+                  {catalog.databases.map((db) => (
+                    <option key={db.token} value={db.token}>
+                      {db.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {catalog.recovery && (
+                <p role="status">
+                  This instance is a replica. Choose the source primary to take
+                  a snapshot.
+                </p>
+              )}
+              {selectedDB && (
+                <>
+                  <p>
+                    Save a verified snapshot of{" "}
+                    <strong>{selectedDB.name}</strong> on {destination}. The
+                    source can keep accepting writes.
+                  </p>
+                  <Button
+                    className="button primary"
+                    disabled={blocked || catalog.recovery}
+                    onClick={stage}
+                  >
+                    Copy and verify snapshot
+                  </Button>
+                </>
+              )}
+            </>
+          )}
+        </div>
+      )}
+      {phase === "restore" && (
+        <div className="migration-db-stage">
+          <h4>Restore a saved snapshot on {destination}</h4>
+          <Button
+            className={dumps?.length ? "button small" : "button primary"}
+            disabled={blocked}
+            onClick={saved}
+          >
+            {dumps?.length ? "Refresh saved snapshots" : "Load saved snapshots"}
+          </Button>
+          {dumps?.length === 0 && (
+            <p role="status">
+              This project has no saved snapshots on {destination}. Choose
+              Source snapshot to create one.
+            </p>
+          )}
+          {!!dumps?.length && (
+            <label className="migration-field">
+              Saved snapshot
+              <select
+                disabled={blocked}
+                value={dumpId}
+                onChange={(e) => pickDump(e.currentTarget.value)}
+              >
+                <option value="">Choose a snapshot</option>
+                {dumps.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.database} · {a.origin} ·{" "}
+                    {new Date(a.captured).toLocaleString()}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {dump && (
+            <>
+              <div className="migration-success">
+                <strong>Snapshot verified</strong>
+                <p>
+                  {dump.database} · {dump.rows.toLocaleString()} rows ·{" "}
+                  {dump.tables.toLocaleString()} tables and materialized views
+                </p>
+                <details>
+                  <summary>Snapshot details</summary>
+                  <p>{dump.large_objects.toLocaleString()} large objects</p>
+                  <code>{dump.sha256}</code>
+                </details>
+              </div>
+              <Button
+                className={targets ? "button small" : "button primary"}
+                disabled={blocked}
+                onClick={findTargets}
+              >
+                Find destination PostgreSQL
+              </Button>
+            </>
+          )}
+          {targets?.length === 0 && (
+            <p role="status">
+              Start the PostgreSQL service from this project’s Compose file on{" "}
+              {destination}, then check again. The snapshot is saved.
+            </p>
+          )}
+          {!!targets?.length && (
+            <label className="migration-field">
+              Destination Compose service
+              <select
+                disabled={blocked}
+                value={targetId}
+                onChange={(e) => pickTarget(e.currentTarget.value)}
+              >
+                <option value="">Choose a PostgreSQL service</option>
+                {targets.map((t) => (
+                  <option disabled={!!t.problem} value={t.id} key={t.id}>
+                    {t.compose} / {t.service} · {t.name}
+                    {t.problem
+                      ? " · " + (problems[t.problem] ?? t.problem)
+                      : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {target && dump && (
+            <>
+              <label className="migration-field">
+                Destination database name
+                <input
+                  disabled={blocked}
+                  value={name}
+                  onChange={(e) => {
+                    setName(e.currentTarget.value);
+                    setVerified(null);
+                    setSync(null);
+                    setError("");
+                  }}
+                />
+              </label>
+              <p>
+                Restore <strong>{dump.database}</strong> into{" "}
+                <strong>{name || "the selected database"}</strong> on{" "}
+                {destination}. Dockyard requires a new database or an empty one
+                with no connected clients.
+              </p>
+              <details>
+                <summary>Database roles and grants</summary>
+                <p>
+                  Restored objects use the Compose PostgreSQL login. Configure
+                  additional roles and grants separately.
+                </p>
+              </details>
+              <Button
+                className="button primary"
+                disabled={blocked || !validName}
+                onClick={restore}
+              >
+                Restore and verify
+              </Button>
+              <Button
+                className="button small"
+                disabled={blocked || !validName}
+                onClick={() => {
+                  setError("");
+                  setPhase("sync");
+                }}
+              >
+                Use an existing verified restore
+              </Button>
+            </>
+          )}
+        </div>
+      )}
+      {phase === "sync" && dump && target && validName && (
+        <div className="migration-db-stage">
+          <h4>Sync changes since the snapshot</h4>
+          {verified && (
+            <div className="migration-success">
+              <strong>Database verified on {destination}</strong>
+              <p>
+                {verified.database} · {verified.rows.toLocaleString()} rows
+                matched the snapshot.
+              </p>
+            </div>
+          )}
+          <p>
+            Copy later writes from <strong>{dump.database}</strong> on {source}{" "}
+            into <strong>{name}</strong> on {destination}. Keep the destination
+            database idle while the source serves traffic.
           </p>
           <Button
             className="button primary"
-            disabled={blocked || !validName}
-            onClick={restore}
+            disabled={blocked}
+            onClick={catchUp}
           >
-            Restore and verify
-          </Button>
-        </>
-      )}
-      {verified && (
-        <p role="status">
-          <strong>Database verified on {destination}</strong> ·{" "}
-          {verified.database} · {verified.rows.toLocaleString()} rows matched
-          the source snapshot.
-        </p>
-      )}
-      {target && dump && validName && (
-        <section className="migration-result" aria-label="Final database sync">
-          <h3>Final database sync</h3>
-          <p className="muted">
-            Sync changes in {dump.database} on {source} to the verified restore
-            of {name} on {destination}. Keep the destination database idle. The
-            source continues serving traffic.
-          </p>
-          <Button className="button" disabled={blocked} onClick={catchUp}>
             Sync and verify changes
           </Button>
           {sync && (
-            <div role="status">
+            <div
+              className={
+                sync.caught_up ? "migration-success" : "migration-attention"
+              }
+              role="status"
+            >
               <strong>
                 {sync.caught_up
                   ? "Caught up at the last check"
@@ -394,36 +487,52 @@ export default function MigrationDatabases({
               <p>
                 {sync.applied.rows.toLocaleString()} rows verified across{" "}
                 {sync.applied.tables.toLocaleString()} tables and materialized
-                views. Last applied snapshot at{" "}
-                {new Date(sync.applied.captured).toLocaleString()}. Source
-                checked at {new Date(sync.checked.captured).toLocaleString()}.
+                views. Source checked at{" "}
+                {new Date(sync.checked.captured).toLocaleString()}.
               </p>
-              <p className="muted">
+              <p>
                 {sync.caught_up
-                  ? "Later writes can be picked up by running sync again."
+                  ? "Run sync again to include later writes."
                   : "Run sync again to copy writes committed since the applied snapshot."}
               </p>
               <details>
                 <summary>Verification details</summary>
                 <p>
-                  Completed passes · {sync.rounds}
-                  <br />
-                  Tables copied in the last pass · {sync.applied.changed}
+                  Applied at {new Date(sync.applied.captured).toLocaleString()}{" "}
+                  · {sync.rounds} passes · {sync.applied.changed} tables copied
+                  in the last pass
                 </p>
                 <p>
-                  Applied snapshot · <code>{sync.applied.snapshot}</code>
-                  <br />
-                  Checkpoint fingerprint · <code>{sync.applied.state}</code>
+                  Snapshot <code>{sync.applied.snapshot}</code>
+                </p>
+                <p>
+                  Checkpoint <code>{sync.applied.state}</code>
                 </p>
               </details>
             </div>
           )}
-        </section>
+        </div>
       )}
       {error && (
-        <p className="alert error" role="alert">
-          {error}
-        </p>
+        <div className="migration-notice" role="alert">
+          <strong>
+            {phase === "snapshot"
+              ? "Source snapshot step stopped"
+              : phase === "restore"
+                ? "Restore step stopped"
+                : "Database sync stopped"}
+          </strong>
+          <p>{error}</p>
+          {phase === "snapshot" && endpoint && !catalog && (
+            <Button
+              className="button small"
+              disabled={blocked}
+              onClick={() => listDatabases(endpoint)}
+            >
+              Retry database list
+            </Button>
+          )}
+        </div>
       )}
     </section>
   );

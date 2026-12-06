@@ -181,9 +181,9 @@ class MigrationSSHTest(unittest.TestCase):
             self.assertIn("1 passed", volume_check.stdout)
 
             if PG_REHEARSAL:
-                self.check_database_relay(hosts, native_peers)
+                self.check_database_relay(hosts, native_peers, command)
 
-    def check_database_relay(self, hosts, peers):
+    def check_database_relay(self, hosts, peers, command):
         # Real, independently initialized PostgreSQL clusters. The destination
         # fixture executes the allowlisted Docker command inside its own namespace.
         # TestDockerPostgresMigration separately uses real Docker Compose discovery and exec.
@@ -224,6 +224,23 @@ else:
         sql("old", "postgres", "CREATE DATABASE separate_db")
         sql("old", "legacy_app", "CREATE TABLE orders(id serial PRIMARY KEY); INSERT INTO orders VALUES (11),(22)")
         start = sql("old", "postgres", "SELECT pg_postmaster_start_time()")
+        # The core cluster can be healthy while the default maintenance DB
+        # refuses connections. Both discovery paths must bind the same row.
+        sql("old", "template1", "ALTER DATABASE postgres ALLOW_CONNECTIONS false")
+        try:
+            ep = "host-55434"
+            catalog = json.loads(command("old", "browse-catalog", ep).stdout)
+            selected = next(db for db in catalog["databases"] if db["name"] == "legacy_app")
+            tables = json.loads(command("old", "browse-tables", ep, selected["token"]).stdout)
+            oid = next(t["oid"] for t in tables if t["name"] == "orders")
+            page = json.loads(command("old", "browse-rows", ep, selected["token"], str(oid), "0", "0").stdout)
+            self.assertEqual([r["cells"][0]["value"] for r in page["rows"]], ["11", "22"])
+            migration = json.loads(command("old", "db-catalog", "old", "new", "site", ep).stdout)
+            project_db = next(db for db in migration["databases"] if db["name"] == "legacy_app")
+            self.assertEqual((migration["id"], project_db["oid"]), (catalog["id"], selected["oid"]))
+            self.assertNotEqual(project_db["token"], selected["token"])
+        finally:
+            sql("old", "template1", "ALTER DATABASE postgres ALLOW_CONNECTIONS true")
         check = sp.run(["cargo", "test", "--locked", "--manifest-path", str(ROOT / "desktop/src-tauri/Cargo.toml"),
                         "migration_prepare::databases::tests::pinned_legacy_database_relay", "--", "--ignored", "--exact"],
                         env=dict(os.environ, DOCKYARD_TEST_MIGRATION_PEERS=json.dumps(peers)),

@@ -69,7 +69,7 @@ func (e engine) consumers(ctx context.Context) ([]consumer, error) {
 			return nil, model.Fail("MIGRATION_VOLUME_IDENTITY")
 		}
 	}
-	var all []consumer
+	all := []consumer{}
 	for group := range slices.Chunk(ids, 64) {
 		args := []string{"inspect", "--type", "container", "--format", `{"ID":{{json .Id}},"Mounts":{{json .Mounts}},"Requested":{{json (index .HostConfig "Mounts")}}}`}
 		rows, err := e.output(ctx, append(args, group...)...)
@@ -237,10 +237,7 @@ func Inventory(ctx context.Context, d runtime.Docker, q Request) (Plan, error) {
 		}
 		grouped["unmounted@"+m.Target] = &Item{Name: name, Targets: []string{m.Target}, Reason: "not_mounted"}
 	}
-	all, err := e.consumers(ctx)
-	if err != nil {
-		return plan, err
-	}
+	var consumers []consumer
 	slices.Sort(owners)
 	for _, item := range grouped {
 		slices.Sort(item.Targets)
@@ -263,10 +260,20 @@ func Inventory(ctx context.Context, d runtime.Docker, q Request) (Plan, error) {
 					item.Reason = "external_or_custom"
 				case info.Labels["com.docker.compose.project"] != ns || info.Labels["com.docker.compose.volume"] != key || info.CreatedAt == "" || !path.IsAbs(info.Mountpoint):
 					item.Reason = "unowned"
-				case !exclusive(info, owners, all):
-					item.Reason = "shared"
 				default:
-					item.Token = digest([]any{q, r, p.ServiceInstances[q.Service], ns, owners, key, info, *item})
+					// Only a volume that could be copied needs the full-server
+					// consumer check. An empty or excluded set needs no scan.
+					if consumers == nil {
+						consumers, err = e.consumers(ctx)
+						if err != nil {
+							return plan, err
+						}
+					}
+					if exclusive(info, owners, consumers) {
+						item.Token = digest([]any{q, r, p.ServiceInstances[q.Service], ns, owners, key, info, *item})
+					} else {
+						item.Reason = "shared"
+					}
 				}
 			}
 		}

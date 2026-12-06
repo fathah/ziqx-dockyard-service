@@ -81,7 +81,9 @@ fn hex_digest(s: &str) -> bool {
 }
 
 fn error_message(code: &str) -> &'static str {
-    match code.trim() {
+    // SSH and the shell may print a warning before the helper's final code.
+    // Only translate known codes. Remote stderr can contain private values.
+    match code.trim().lines().last().unwrap_or("").trim() {
         "MIGRATION_HOST_UNSUPPORTED" => "The bundled migrator requires a Linux x86-64 server and root SSH.",
         "MIGRATION_HOST_UNSAFE" | "MIGRATION_STAGE_UNSAFE" => "The helper or staging directory has unsafe ownership, links, or permissions.",
         "MIGRATION_IDENTITY" => "The remote Dockyard identity does not match the selected enrollment.",
@@ -96,6 +98,12 @@ fn error_message(code: &str) -> &'static str {
         "MIGRATION_FILE_UNSAFE" => "A configuration path is unsafe or points to a link or special file.",
         "MIGRATION_LIMIT" => "The configuration exceeds the migrator’s file or size limits.",
         "MIGRATION_RUNNING_COMPOSE_REQUIRED" => "Select a running managed Compose service.",
+        "CONTAINER_OWNERSHIP_UNKNOWN" => "The container labels do not match the recorded Compose project. Review the project's containers before copying volumes.",
+        "SERVICE_IDENTITY_UNKNOWN" | "SERVICE_IDENTITY_CHANGED" => "The running containers differ from the saved service revision. Review the active service in Projects and retry.",
+        "MIGRATION_INCOMPLETE_CONTAINER_INVENTORY" => "Docker did not report every service in the active release. Check which services are running in Projects, then retry.",
+        "COMPOSE_CONFIG_DIVERGED" => "The saved Compose file does not match the recorded release. Review the active configuration in Projects.",
+        "ENVIRONMENT_IDENTITY_UNKNOWN" => "The saved environment files do not match the active release. Review the project's environment before copying it.",
+        "COMPOSE_LIMIT" => "Docker reported more containers than Dockyard can safely verify for this project.",
         "MIGRATION_STAGE_MISSING" => "This source snapshot has no verified copy on the destination. Use Copy and verify.",
         "MIGRATION_VERIFY_FAILED" => "The staged contents failed verification. Check the destination’s private staging directory.",
         "MIGRATION_VOLUME_IDENTITY" => "Volume ownership or the selected service changed. Inspect its volumes again.",
@@ -128,7 +136,17 @@ fn error_message(code: &str) -> &'static str {
         "MIGRATION_DB_BROWSE" => "The page could not be read within the query limit. Refresh the table list and retry.",
         "MIGRATION_DB_PROJECT" | "MIGRATION_DB_IDENTITY" => "Dockyard could not establish a single Compose project for this selection.",
         "MIGRATION_DB_ENDPOINT" | "MIGRATION_DB_TARGET" => "The selected PostgreSQL service or cluster changed. Refresh the available services.",
-        "MIGRATION_DB_CONNECT" | "MIGRATION_DB_CATALOG" | "MIGRATION_DB_QUERY" => "PostgreSQL discovery failed. Check that the local PostgreSQL 12+ service is ready and its administrative login can use its Unix socket.",
+        "MIGRATION_DB_CONNECT" => "The PostgreSQL client could not connect to the selected instance. Check its local socket and login, then retry.",
+        "MIGRATION_DB_SOCKET" => "The PostgreSQL socket is unavailable or refused the connection. Refresh instances and check that this instance is accepting local connections.",
+        "MIGRATION_DB_AUTH" => "PostgreSQL rejected the local login. For VPS core, check local authentication for the postgres OS user. For Docker, check the PostgreSQL credentials configured on that container.",
+        "MIGRATION_DB_HOST_ACCOUNT" => "The VPS has a PostgreSQL socket, but the postgres OS account is unavailable. Check the account for this host installation.",
+        "MIGRATION_DB_CLIENT_MISSING" => "The local PostgreSQL client could not start. Check that psql is installed on the VPS for a core database, or inside the selected PostgreSQL container for Docker.",
+        "MIGRATION_DB_MAINTENANCE" => "Neither postgres nor template1 accepted this login for reading the database list. Check which maintenance database allows this local role to connect.",
+        "MIGRATION_DB_VERSION" => "This PostgreSQL version is older than 12. Dockyard database browsing and migration require PostgreSQL 12 or later.",
+        "MIGRATION_DB_CLUSTER_ID" | "MIGRATION_DB_CATALOG_ACCESS" => "Dockyard could not verify the PostgreSQL cluster or read its catalog. Check the local role's permission to read pg_control_system() and pg_database on PostgreSQL 12 or later.",
+        "MIGRATION_DB_CATALOG_TIMEOUT" => "PostgreSQL took too long to return the database list. Retry when the selected instance is responding.",
+        "MIGRATION_DB_CATALOG" => "Dockyard could not read a valid database list from this instance. Check the PostgreSQL log for the catalog query, then retry.",
+        "MIGRATION_DB_QUERY" => "The PostgreSQL session ended before returning its query result. Check the selected instance and retry.",
         "MIGRATION_DB_SELECTION" => "Refresh the database or staged dump list and select it again.",
         "MIGRATION_DB_READ_ONLY" => "Select the source PostgreSQL primary for a consistent export.",
         "MIGRATION_DB_EXTERNAL" => "The source uses foreign tables or subscriptions. Its dependencies require a separate migration.",
@@ -145,7 +163,7 @@ fn error_message(code: &str) -> &'static str {
         "MIGRATION_DB_READBACK" | "MIGRATION_DB_RECEIPT" => "Restore verification did not finish successfully. Keep using the source and inspect the destination before retrying.",
         "DOCKER_UNAVAILABLE" => "Dockyard could not read the Docker inventory on this server.",
         "MIGRATION_CONFIG_UNAVAILABLE" => "The migrator could not read the Dockyard policy on this server.",
-        _ => "The migrator could not complete the operation. Check the server connection and migrator readiness.",
+        _ => "The helper stopped without reporting a recognized cause.",
     }
 }
 
@@ -424,6 +442,20 @@ pub async fn migration_prepare(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovery_and_volume_failures_explain_the_check_and_discard_remote_text() {
+        assert!(
+            error_message("shell warning\nCONTAINER_OWNERSHIP_UNKNOWN\n")
+                .contains("container labels")
+        );
+        assert!(
+            error_message("MIGRATION_INCOMPLETE_CONTAINER_INVENTORY").contains("active release")
+        );
+        assert!(error_message("MIGRATION_DB_MAINTENANCE").contains("template1"));
+        assert!(error_message("MIGRATION_DB_AUTH").contains("local login"));
+        assert!(!error_message("remote credentials hidden").contains("credentials"));
+    }
 
     #[test]
     fn receipt_is_bound_to_both_hosts_service_and_release() {
