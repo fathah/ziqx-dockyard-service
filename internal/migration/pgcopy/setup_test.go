@@ -18,7 +18,7 @@ func TestSetupUsesOnlyStagedEnvironmentReferences(t *testing.T) {
 		return []byte("name: site\nservices:\n  app:\n    image: example/web\n    environment: {APP_LITERAL: /source/projects/site/.env}\n    env_file: " + refs + "\n")
 	}
 	input := compose("[/source/projects/site/.env, {path: /source/projects/site/config/prod.env, format: raw}, {path: /source/projects/site/optional.env, required: false}]")
-	name, review, err := portableSetupCompose(input, files, root, "docker-compose.yml")
+	name, review, err := portableSetupCompose(input, files, root, "docker-compose.yml", map[string]bool{})
 	if err != nil || name != "site" {
 		t.Fatal(name, err)
 	}
@@ -35,7 +35,7 @@ func TestSetupUsesOnlyStagedEnvironmentReferences(t *testing.T) {
 	if len(app.Env) != 3 || app.Env[0] != ".env" || app.Env[1].(map[string]any)["path"] != "config/prod.env" || app.Env[1].(map[string]any)["format"] != "raw" || app.Env[2].(map[string]any)["required"] != false || app.Environment["APP_LITERAL"] != root+"/.env" {
 		t.Fatal("rebasing changed the environment rules")
 	}
-	if _, projected, err := portableSetupCompose(compose("./config/prod.env"), files, root, "compose.yml"); err != nil || projected != nil {
+	if _, projected, err := portableSetupCompose(compose("./config/prod.env"), files, root, "compose.yml", map[string]bool{}); err != nil || projected != nil {
 		t.Fatal("relative configuration should be used verbatim", err)
 	}
 	for _, tc := range []struct{ ref, code string }{
@@ -49,7 +49,7 @@ func TestSetupUsesOnlyStagedEnvironmentReferences(t *testing.T) {
 		{"{path: missing.env}", "SETUP_ENV_FILE"},
 		{"{path: missing.env, required: 'no'}", "SETUP_COMPOSE_PARSE"},
 	} {
-		_, _, err := portableSetupCompose(compose(tc.ref), files, root, "compose.yml")
+		_, _, err := portableSetupCompose(compose(tc.ref), files, root, "compose.yml", map[string]bool{})
 		dbFault(t, err, tc.code)
 	}
 }
@@ -58,7 +58,7 @@ func TestSetupReviewsAPrivateProjectionAndPreservesMatchingDestinationFiles(t *t
 	live, review := t.TempDir(), t.TempDir()
 	original := []byte("services: {app: {env_file: " + live + "/config/app.env}}\n")
 	files := map[string][]byte{"config/app.env": []byte("VALUE='line one\nline two'\r\n")}
-	_, portable, err := portableSetupCompose(original, files, live, "compose.yml")
+	_, portable, err := portableSetupCompose(original, files, live, "compose.yml", map[string]bool{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,6 +104,8 @@ func TestDatabaseSetupOnlyApprovesAnIsolatedComposeDatabase(t *testing.T) {
 		return f, m
 	}
 	f, m := fixture()
+	m.Services["db"]["pull_policy"] = json.RawMessage(`"always"`)
+	m.Services["db"]["security_opt"] = json.RawMessage(`["no-new-privileges:true"]`)
 	plan, err := setupOptions(f, m, "a")
 	if err != nil || len(plan.Options) != 1 || plan.Options[0].Image != image || plan.Options[0].Volume != "sample_data" {
 		t.Fatal(plan, err)
@@ -116,6 +118,8 @@ func TestDatabaseSetupOnlyApprovesAnIsolatedComposeDatabase(t *testing.T) {
 		name, reason string
 		edit         func(setupModel)
 	}{
+		{"build pull policy", "SETUP_PULL_POLICY", func(m setupModel) { m.Services["db"]["pull_policy"] = json.RawMessage(`"build"`) }},
+		{"custom security profile", "SETUP_SERVICE", func(m setupModel) { m.Services["db"]["security_opt"] = json.RawMessage(`["seccomp:unconfined"]`) }},
 		{"host mount", "SETUP_VOLUME", func(m setupModel) {
 			m.Services["db"]["volumes"] = json.RawMessage(`[{"type":"bind","source":"/docker/db","target":"/var/lib/postgresql/data"}]`)
 		}},

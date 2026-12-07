@@ -1,5 +1,4 @@
-// The desktop intersects the migrator's inventory with the active project's
-// services. The server-wide database browser keeps its separate inventory.
+// Match the project-scoped PostgreSQL inventory to the active release’s logical service names.
 use super::{hex_digest, metadata, selected, valid_endpoint, Catalog, Database, Endpoint, Host};
 use crate::{
     jev, native, native_task, protocol, read_api_with, send_request, terminal::Lease, Control,
@@ -331,12 +330,6 @@ pub struct Detection {
     basis: &'static str,
 }
 
-#[derive(Deserialize, PartialEq, Eq, Clone, Copy)]
-#[serde(rename_all = "snake_case")]
-pub enum SourceGroup {
-    Project,
-    Shared,
-}
 struct Candidate {
     choice: Choice,
     evidence: jev::Candidate,
@@ -350,7 +343,6 @@ pub async fn migration_database_detect(
     destination_id: String,
     project: String,
     service: String,
-    group: SourceGroup,
 ) -> Result<Detection, String> {
     selected(&project)?;
     if !service.is_empty() && !protocol::service_name(&service) {
@@ -393,25 +385,10 @@ pub async fn migration_database_detect(
                             && s.host_ports.as_ref().is_some_and(|p| p.contains(&h.port))
                     }))
         };
-        let app_points_to_project = endpoints
-            .iter()
-            .any(|ep| ep.kind == "docker" && hints.iter().any(|h| connects(h, ep)));
         let mut candidates = Vec::new();
         for ep in endpoints {
             let bound = hints.iter().any(|h| connects(h, &ep));
-            let selected_core =
-                group == SourceGroup::Shared && ep.kind == "host" && !app_points_to_project;
-            // Host databases are opt-in unless the app's live connection identifies one.
-            if group == SourceGroup::Shared && ep.kind != "host"
-                || group == SourceGroup::Project && ep.kind == "host" && !bound
-            {
-                continue;
-            }
-            if !hints.is_empty()
-                && !bound
-                && !selected_core
-                && hints.iter().all(|h| !h.host.is_empty())
-            {
+            if !hints.is_empty() && !bound && hints.iter().all(|h| !h.host.is_empty()) {
                 continue;
             }
             let catalog: Catalog = metadata(
@@ -425,12 +402,9 @@ pub async fn migration_database_detect(
                 continue;
             }
             for Database { name, token } in catalog.databases {
-                let matched = hints.iter().any(|h| {
-                    h.database == name
-                        && (h.host.is_empty()
-                            || connects(h, &ep)
-                            || (selected_core && ep.id == format!("host-{}", h.port)))
-                });
+                let matched = hints
+                    .iter()
+                    .any(|h| h.database == name && (h.host.is_empty() || connects(h, &ep)));
                 if !hex_digest(&token)
                     || (!hints.is_empty() && !matched)
                     || (name == "postgres" && !(bound && matched))

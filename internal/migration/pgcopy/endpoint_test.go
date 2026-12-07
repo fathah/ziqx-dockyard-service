@@ -85,6 +85,20 @@ func TestRegisteredDestinationPinsCompose(t *testing.T) {
 	if err != nil || len(list) != 1 || list[0].ID != "docker-"+ids[0] {
 		t.Fatalf("unexpected destination Compose services: %+v %v", list, err)
 	}
+	scoped, err := h.ForProject(context.Background(), p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	instances, err := scoped.Instances(context.Background())
+	if err != nil || len(instances) != 1 || instances[0].ID != "docker-"+ids[0] {
+		t.Fatal("project browser included unrelated database", err)
+	}
+	if _, err = scoped.instance(context.Background(), "docker-"+ids[1]); err == nil {
+		t.Fatal("a direct request could browse a different stack")
+	}
+	if _, err = scoped.instance(context.Background(), "host-5432"); err == nil {
+		t.Fatal("offered unlinked shared PostgreSQL")
+	}
 	a.ProjectIdentity.App = "unrelated"
 	_, err = h.targets(context.Background(), a)
 	dbFault(t, err, "PROJECT")
@@ -116,5 +130,21 @@ esac
 	items, err := h.containers(context.Background())
 	if err != nil || len(items) != 1 || items[0].ID != selected {
 		t.Fatalf("fresh inventory = %+v, %v", items, err)
+	}
+}
+
+func TestSharedDatabaseNeedsAnExplicitProjectConnection(t *testing.T) {
+	service := container{NetworkMode: "bridge", Env: []string{
+		"DATABASE_URL=postgresql://app:test@host.docker.internal:5433/owned",
+		"DB_HOST=localhost", "DB_NAME=other",
+		"POSTGRESQL_URL=postgresql://app@test.invalid/external",
+	}}
+	links := localConnections(service, nil)
+	if len(links) != 1 || links[0] != (databaseLink{"5433", "owned"}) {
+		t.Fatalf("unexpected links: %v", links)
+	}
+	service.NetworkMode = "host"
+	if links = localConnections(service, nil); len(links) != 2 {
+		t.Fatal("missing verified host-network link")
 	}
 }

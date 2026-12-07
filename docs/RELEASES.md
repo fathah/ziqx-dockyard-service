@@ -10,7 +10,7 @@ Each successful commit produces a GitHub Release tagged `release-<full-commit-sh
 
 - `dockyard-linux-amd64` — privileged deployment daemon
 - `dockyardctl-linux-amd64` — backend/operator client
-- `dockyard-migrator-linux-amd64` — migration preflight, configuration, volumes and PostgreSQL data
+- `dockyard-migrator-linux-amd64` — project folders, Docker volumes, PostgreSQL and MongoDB data
 - `dockyard-ubuntu-amd64.tar.gz` — install bundle with the binaries, systemd unit, sample policy, Caddy include and documentation
 - `BUILD-INFO.txt` — source and build metadata
 - `SHA256SUMS` — checksums for all binaries, build metadata and the install bundle
@@ -28,6 +28,14 @@ sudo install -o root -g root -m 0755 dockyardctl-linux-amd64 /usr/local/bin/dock
 ```
 
 Then follow [installation and credentials](INSTALL.md). The daemon requires Linux/root, Docker Compose, Caddy and private policy/credentials before it can start. The downloaded operator client runs as a regular user with its authorized credentials.
+
+## Desktop 0.1.34 · backend 0.7.54
+
+- **Migrate → App files → Copy project folder** transfers the whole project in one action, including hidden files, nested directories, uploads and project-local Compose secrets. Dockyard verifies the private backup on the destination and installs the working copy when the destination folder is free. The receipt shows both paths.
+- **Migrate → Database → Copy MongoDB** copies a project-owned MongoDB database, verifies its documents, views and indexes, and preserves conflicting destination data. Pause writers for a final copy.
+
+- Open **Databases** or **Migrate** inside a project. The database picker lists its running Compose instances and shared PostgreSQL databases referenced by its app.
+- Destination setup follows the PostgreSQL image’s Compose pull policy and can reuse a saved snapshot. App preparation can restore the source service’s verified `.env` binding. A blocked service shows the reason and a shortcut to the destination terminal.
 
 ## Desktop 0.1.33 · backend 0.7.53
 

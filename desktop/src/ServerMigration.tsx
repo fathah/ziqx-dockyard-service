@@ -11,8 +11,11 @@ import {
 import Button from "./Button";
 import MigrationSearchSelect from "./MigrationSearchSelect";
 import MigrationDatabases from "./MigrationDatabases";
+import MigrationMongo from "./MigrationMongo";
 import MigrationServicePicker, {
   routedService,
+  isMongoImage,
+  isPostgresImage,
 } from "./MigrationServicePicker";
 import MigrationVolumes from "./MigrationVolumes";
 import "./MigrationWorkspace.css";
@@ -42,7 +45,7 @@ const tasks = [
   {
     id: "files",
     name: "App files",
-    detail: "Compose and environment",
+    detail: "Entire project folder",
     Icon: Files,
   },
   {
@@ -88,6 +91,7 @@ export default function ServerMigration({
   const [checksOpen, setChecksOpen] = useState(false);
   const [checkError, setCheckError] = useState("");
   const [services, setServices] = useState<Service[] | null>(null);
+  const [engine, setEngine] = useState<"mongo" | "postgres">("mongo");
   const [serviceError, setServiceError] = useState("");
   const [serviceAttempt, setServiceAttempt] = useState(0);
   const [service, setService] = useState("");
@@ -95,6 +99,7 @@ export default function ServerMigration({
     Partial<Record<api.MigratorSide, api.MigratorStatus | string>>
   >({});
   const [receipt, setReceipt] = useState<api.MigrationReceipt | null>(null);
+  const folder = receipt?.folder_copy;
   const [checkedAt, setCheckedAt] = useState("");
   const destinations = servers.filter(
     ({ id, setup_id }) => id !== activeServer && !setup_id,
@@ -111,6 +116,17 @@ export default function ServerMigration({
   const project = selected?.id ?? "";
   const activeSlot = selected?.active_slot;
   const route = selected && routedService(selected);
+  const mongoServices = (services ?? [])
+    .filter((s) => isMongoImage(s.image))
+    .map((s) => s.name);
+  const hasMongo = mongoServices.length > 0;
+  const hasPostgres = (services ?? []).some((s) => isPostgresImage(s.image));
+  const fileService =
+    route ||
+    services?.find((s) => !isMongoImage(s.image) && !isPostgresImage(s.image))
+      ?.name ||
+    services?.[0]?.name ||
+    "";
   const release = selected?.slots[selected.active_slot ?? ""]?.id;
   const sides = ["source", "destination"] as const;
   const ready = sides.every((side) => {
@@ -239,22 +255,30 @@ export default function ServerMigration({
   }
 
   async function prepare(verifyOnly: boolean) {
-    if (!activeServer || !destination || !service || !release || !ready) return;
+    if (!activeServer || !destination || !release || !ready) return;
     clearResult();
     setBusy(
       verifyOnly
-        ? "Verifying the current source and staged files…"
-        : "Copying and verifying configuration…",
+        ? "Checking the folder backup…"
+        : "Checking the project folder…",
     );
     try {
+      const selection = {
+        serverAccount: activeServer,
+        destinationId: destination.id,
+        project,
+        service: fileService || "project",
+        release,
+      };
       setReceipt(
-        await api.migrationPrepare(
-          activeServer,
-          destination.id,
-          project,
-          service,
-          release,
-          verifyOnly,
+        await api.copyProjectFolder(selection, verifyOnly, (progress) =>
+          setBusy(
+            progress.phase === "scan"
+              ? "Reading the project folder…"
+              : progress.phase === "verify"
+                ? "Verifying the destination backup…"
+                : `Copying the project folder · ${(progress.bytes / 1048576).toFixed(1)} MiB`,
+          ),
         ),
       );
       setCheckedAt(new Date().toLocaleString());
@@ -286,15 +310,33 @@ export default function ServerMigration({
     setReport(null);
     clearResult();
   };
-  const chooseService = (name: string) => {
-    setService(name);
-    clearResult();
-  };
   const projectName =
     selected?.app_id || selected?.adoption?.source_name || selected?.id;
   const canPrepare = Boolean(activeServer && destination && selected && ready);
   const inSetup = task === "setup";
   const changing = Boolean(busy);
+  async function prepareDatabaseFiles() {
+    const appService = fileService;
+    if (!release || !appService || !activeServer || !destination)
+      throw new Error(
+        "Dockyard could not identify an application service in this project's Compose configuration.",
+      );
+    if (
+      receipt?.release === release &&
+      receipt.files.length > 0 &&
+      receipt.project === project &&
+      receipt.source === source.server_id &&
+      receipt.destination === destination.profile.server_id
+    )
+      return receipt;
+    return api.migrationPrepare(
+      activeServer,
+      destination.id,
+      project,
+      appService,
+      release,
+    );
+  }
   const picker = (volumes: boolean) =>
     serviceError ? (
       <div role="alert" className="migration-notice">
@@ -317,7 +359,7 @@ export default function ServerMigration({
         services={services}
         value={service}
         routed={selected && routedService(selected)}
-        onChange={chooseService}
+        onChange={setService}
         disabled={changing}
         volumes={volumes}
       />
@@ -539,75 +581,96 @@ export default function ServerMigration({
                 <Icon size={18} aria-hidden="true" />
                 <span>
                   <strong>{name}</strong>
-                  <small>{detail}</small>
+                  <small>
+                    {id === "database" && hasMongo
+                      ? hasPostgres
+                        ? "MongoDB and PostgreSQL"
+                        : "MongoDB documents and indexes"
+                      : detail}
+                  </small>
                 </span>
               </button>
             ))}
           </nav>
           <div className="migration-taskbody">
             <section hidden={task !== "files"} aria-label="App files">
-              <h3>Stage app files</h3>
+              <h3>Copy project folder</h3>
               <p>
-                Save the Compose file, environment files, and service settings in
-                a private folder on {destination.profile.name}.
+                Copy the files in {projectName}, including hidden files and
+                configuration, to {destination.profile.name}. Docker volumes are
+                copied separately.
               </p>
-              {picker(false)}
-              {service && (
-                <div className="controls">
-                  <Button
-                    className="button primary"
-                    disabled={changing || !release}
-                    onClick={() => void prepare(false)}
-                  >
-                    Copy and verify files
-                  </Button>
-                  <Button
-                    className="button small"
-                    disabled={changing || !release}
-                    onClick={() => void prepare(true)}
-                  >
-                    Verify staged files
-                  </Button>
-                </div>
-              )}
+              <div className="controls">
+                <Button
+                  className="button primary"
+                  disabled={
+                    changing ||
+                    !release ||
+                    (!serviceError && !services && !fileService)
+                  }
+                  onClick={() => void prepare(false)}
+                >
+                  Copy project folder
+                </Button>
+                <Button
+                  className="button small"
+                  disabled={
+                    changing ||
+                    !release ||
+                    (!serviceError && !services && !fileService)
+                  }
+                  onClick={() => void prepare(true)}
+                >
+                  Verify folder backup
+                </Button>
+              </div>
               {error && (
                 <div className="migration-notice" role="alert">
                   <strong>File verification stopped</strong>
                   <p>{error}</p>
                 </div>
               )}
-              {receipt && (
+              {receipt && folder && (
                 <div className="migration-success" role="status">
                   <strong>
-                    <CheckCircle2 size={16} /> {receipt.files.length}{" "}
-                    {receipt.files.length === 1 ? "file" : "files"} staged on{" "}
-                    {destination.profile.name}
+                    <CheckCircle2 size={16} />{" "}
+                    {folder.installed
+                      ? "Project folder ready"
+                      : "Folder backup verified"}
                   </strong>
                   <p>
-                    After destination setup, the next inventory scan lists the
-                    Compose folder under <strong>Projects</strong>.
+                    {folder.entries.toLocaleString()} entries ·{" "}
+                    {(folder.bytes / 1048576).toFixed(1)} MiB on{" "}
+                    {destination.profile.name}
                   </p>
-                  <details>
-                    <summary>Verified files and checksum</summary>
+                  <p>
+                    {folder.installed ? "Project folder" : "Verified backup"}{" "}
+                    <code>
+                      {folder.installed ? folder.project_path : folder.backup}
+                    </code>
+                  </p>
+                  {!folder.installed && (
                     <p>
-                      Verified for <code>{receipt.service}</code> at {checkedAt}.
+                      {folder.reason === "space"
+                        ? "Free space on the destination to install the working copy, then copy again."
+                        : folder.reason === "existing"
+                          ? `An existing project uses ${folder.project_path}. The incoming files are in the backup above.`
+                          : "The verified files are available in the backup above."}
                     </p>
-                    <ul>
-                      {receipt.files.map((f) => (
-                        <li key={f}>
-                          <code>{f}</code>
-                        </li>
-                      ))}
-                    </ul>
+                  )}
+                  <details>
+                    <summary>Copy details</summary>
+                    {folder.installed && (
+                      <p>
+                        Complete backup <code>{folder.backup}</code>
+                      </p>
+                    )}
+                    <p>Verified at {checkedAt}.</p>
                     <p>
                       Source release <code>{receipt.release}</code>
                     </p>
                     <p>
-                      SHA-256 <code>{receipt.digest}</code>
-                    </p>
-                    <p>
-                      Folder in the destination’s Dockyard state directory{" "}
-                      <code>migration-staging/{receipt.digest}/</code>
+                      SHA-256 <code>{folder.digest}</code>
                     </p>
                   </details>
                   <Button
@@ -624,58 +687,72 @@ export default function ServerMigration({
               hidden={task !== "database"}
               aria-label="Database migration"
             >
-              <MigrationDatabases
-                key={JSON.stringify([
-                  activeServer,
-                  destination.id,
-                  project,
-                  release,
-                  routedService(selected) || service,
-                ])}
-                selection={{
-                  serverAccount: activeServer,
-                  destinationId: destination.id,
-                  project,
-                }}
-                destination={destination.profile.name}
-                source={source.name}
-                projectName={projectName || selected.id}
-                service={routedService(selected) || service}
-                prepareFiles={async () => {
-                  const appService = routedService(selected) || service;
-                  if (!release || !appService)
-                    throw new Error(
-                      "Choose the active application service in App files.",
-                    );
-                  if (
-                    receipt?.release === release &&
-                    receipt.service === appService &&
-                    receipt.project === project &&
-                    receipt.source === source.server_id &&
-                    receipt.destination === destination.profile.server_id
-                  )
-                    return receipt;
-                  const files = await api.migrationPrepare(
+              {hasMongo && hasPostgres && (
+                <div className="controls" aria-label="Database engine">
+                  {(["mongo", "postgres"] as const).map((e) => (
+                    <Button
+                      key={e}
+                      className={`button small ${engine === e ? "primary" : ""}`}
+                      disabled={changing}
+                      aria-pressed={engine === e}
+                      onClick={() => setEngine(e)}
+                    >
+                      {e === "mongo" ? "MongoDB" : "PostgreSQL"}
+                    </Button>
+                  ))}
+                </div>
+              )}
+              {hasMongo && (!hasPostgres || engine === "mongo") ? (
+                <MigrationMongo
+                  key={JSON.stringify([
                     activeServer,
                     destination.id,
                     project,
-                    appService,
                     release,
-                  );
-                  setReceipt(files);
-                  return files;
-                }}
-                openSettings={openSettings}
-                ready={ready}
-                busy={changing}
-                setBusy={setBusy}
-              />
+                  ])}
+                  selection={{
+                    serverAccount: activeServer,
+                    destinationId: destination.id,
+                    project,
+                  }}
+                  services={mongoServices}
+                  destination={destination.profile.name}
+                  active={task === "database"}
+                  busy={changing}
+                  setBusy={setBusy}
+                  prepareFiles={prepareDatabaseFiles}
+                />
+              ) : (
+                <MigrationDatabases
+                  key={JSON.stringify([
+                    activeServer,
+                    destination.id,
+                    project,
+                    release,
+                    fileService,
+                  ])}
+                  selection={{
+                    serverAccount: activeServer,
+                    destinationId: destination.id,
+                    project,
+                  }}
+                  destination={destination.profile.name}
+                  source={source.name}
+                  projectName={projectName || selected.id}
+                  service={fileService}
+                  prepareFiles={prepareDatabaseFiles}
+                  openSettings={openSettings}
+                  ready={ready}
+                  busy={changing}
+                  setBusy={setBusy}
+                />
+              )}
             </section>
             <section hidden={task !== "volumes"} aria-label="Service volumes">
               <h3>Copy Docker volumes</h3>
               <p>
                 Choose the service that stores files on the VPS. Use Database
-                for PostgreSQL tables and rows.
+                for PostgreSQL and MongoDB data.
               </p>
               {picker(true)}
               {service && release && (

@@ -296,7 +296,9 @@ func (x *collector) compose(group, name, base string, data []byte) error {
 	}
 	x.parsed[visit] = true
 	var doc struct {
-		Include  any `yaml:"include"`
+		Include  any                              `yaml:"include"`
+		Configs  map[string]struct{ File string } `yaml:"configs"`
+		Secrets  map[string]struct{ File string } `yaml:"secrets"`
 		Services map[string]struct {
 			Env     any `yaml:"env_file"`
 			Extends any `yaml:"extends"`
@@ -312,13 +314,17 @@ func (x *collector) compose(group, name, base string, data []byte) error {
 		if err != nil {
 			return err
 		}
-		if group == "active" && kind == "env" && filepath.IsAbs(ref) {
+		if group == "active" && filepath.IsAbs(ref) {
 			x.Manifest.SourceDirectory = x.dir
 		}
 		if _, exists := x.Files[group+"/"+rel]; exists && kind == "env" && (rel == ".env" || runtime.ValidEnvFilename(rel)) {
 			return nil
 		}
-		b, ok, err := optional(x.root, rel, 64<<10)
+		limit := 64 << 10
+		if kind == "resource" {
+			limit = maxFile
+		}
+		b, ok, err := optional(x.root, rel, limit)
 		if err != nil {
 			return err
 		}
@@ -363,6 +369,15 @@ func (x *collector) compose(group, name, base string, data []byte) error {
 		}
 		if err := dependency(ref, true, "include"); err != nil {
 			return err
+		}
+	}
+	for _, resources := range []map[string]struct{ File string }{doc.Configs, doc.Secrets} {
+		for _, def := range resources {
+			if def.File != "" {
+				if err := dependency(def.File, true, "resource"); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	for _, svc := range doc.Services {

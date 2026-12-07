@@ -40,8 +40,11 @@ type definition struct {
 	DriverOpts   map[string]string `json:"driver_opts"`
 }
 type document struct {
-	Services map[string]struct{ Volumes []specMount }
-	Volumes  map[string]definition
+	Services map[string]struct {
+		Image   string
+		Volumes []specMount
+	}
+	Volumes map[string]definition
 }
 type consumer struct {
 	ID        string
@@ -244,6 +247,8 @@ func Inventory(ctx context.Context, d runtime.Docker, q Request) (Plan, error) {
 		if item.Reason == "" {
 			key, reason := doc.owner(q.Service, item.Name, ns, item.Targets)
 			switch {
+			case strings.Split(path.Base(strings.Split(doc.Services[q.Service].Image, "@")[0]), ":")[0] == "mongo" && slices.ContainsFunc(item.Targets, func(t string) bool { return overlaps(t, "/data/db") || overlaps(t, "/data/configdb") }):
+				item.Reason = "mongo"
 			case dbService || postgres(item.Name, key) || slices.ContainsFunc(item.Targets, func(t string) bool { return postgres(t) }):
 				item.Reason = "postgres"
 			case reason != "":

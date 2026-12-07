@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-migration-mongo-catalog"
+description = "Enables the migration_mongo_catalog command without any pre-configured scope."
+commands.allow = ["migration_mongo_catalog"]
+
+[[permission]]
+identifier = "deny-migration-mongo-catalog"
+description = "Denies the migration_mongo_catalog command without any pre-configured scope."
+commands.deny = ["migration_mongo_catalog"]

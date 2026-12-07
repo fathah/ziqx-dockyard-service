@@ -59,6 +59,14 @@
 .destination-services li + li {
   border-top: 1px solid var(--separator);
 }
+.destination-services li:has(.destination-review-reason) {
+  flex-wrap: wrap;
+}
+.destination-services .destination-review-reason {
+  flex-basis: 100%;
+  color: var(--secondary);
+  margin: 0;
+}
 .destination-service-name,
 .destination-service-icon,
 .destination-state,
@@ -123,6 +131,9 @@
   padding-top: 12px;
   border-top: 1px solid var(--separator);
 }
+.project-review-details > code {overflow-wrap: anywhere;}
+.project-review-details details {margin-top: 10px;}
+.project-review-details details p {margin-top: 6px;}
 .project-review-details dl {
   display: grid;
   gap: 7px;

@@ -41,6 +41,9 @@ func fixture(t *testing.T) (config.Config, *state.Store, Selection, string, mode
 	p := model.Project{ID: "site", State: "running", Mode: "compose", Active: "blue", StorageFolder: "original", Adoption: &model.Adoption{SourceName: "original", ConfigFiles: []string{filepath.Join(working, "stack.yml")}}}
 	meta := runtime.ProjectDirectory(c, p)
 	source := []byte("# exact bytes\r\ninclude: [pieces/app.yaml]\r\nservices:\r\n  web:\r\n    image: example/web\r\n    env_file: [" + filepath.Join(working, ".env.web") + ", config/secrets.env]\r\n  worker:\r\n    image: example/worker\r\n")
+	source = append(source, []byte("configs: {lb: {file: ./haproxy.cfg}}\r\nsecrets: {firebase: {file: ./firebase-admin.json}}\r\n")...)
+	put(t, filepath.Join(working, "haproxy.cfg"), []byte("fixture bindings"))
+	put(t, filepath.Join(working, "firebase-admin.json"), []byte("fixture credentials"))
 	createRelease := func(name, letter, main string, named map[string]string) model.Release {
 		r := model.Release{ID: "release-" + letter, Environment: "env-" + strings.Repeat(letter, 32)}
 		files, _ := json.Marshal(named)
@@ -104,6 +107,8 @@ func TestServiceRoundTripWithoutWorkloadChanges(t *testing.T) {
 		t.Fatal("the active release's absolute environment references lost their project directory")
 	}
 	check := map[string]string{"active/.env": "MAIN=active\r\n", "active/.env.web": "TOKEN=live\n", "working/.env.web": "TOKEN=mirror\n", "working/.env.extra": "", "instance/.env": "MAIN=instance\n", "instance/.env.web": "", "draft/.env": "MAIN=draft\n", "draft/.env.web": "DRAFT=true\n", "active/config/secrets.env": "MULTI='first\nsecond'\r\n", "working/pieces/.env": "INCLUDE=1\n", "active/pieces/.env": "INCLUDE=1\n"}
+	check["active/haproxy.cfg"] = "fixture bindings"
+	check["working/firebase-admin.json"] = "fixture credentials"
 	for n, want := range check {
 		v, ok := b.Files[n]
 		if !ok || string(v) != want {

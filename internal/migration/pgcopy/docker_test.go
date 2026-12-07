@@ -82,7 +82,7 @@ func TestDockerPostgresMigration(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { st.Close() })
-		return Host{config.Config{ServerID: id, ProjectsRoot: t.TempDir(), StateDir: d, DockerBinary: docker, DockerConfig: t.TempDir()}, st}
+		return Host{Config: config.Config{ServerID: id, ProjectsRoot: t.TempDir(), StateDir: d, DockerBinary: docker, DockerConfig: t.TempDir()}, Store: st}
 	}
 	src, dst := host("old"), host("new")
 	start := func(h Host, name string) string {
@@ -118,7 +118,8 @@ func TestDockerPostgresMigration(t *testing.T) {
 		t.Helper()
 		return command("exec", id, "psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", databaseArg(db), "-c", q)
 	}
-	p := model.Project{ID: "site", Mode: "compose", State: "running", AppID: "testapp", Environment: "production"}
+	p := model.Project{ID: "site", Mode: "compose", State: "running", AppID: "testapp", Environment: "production",
+		Adoption: &model.Adoption{SourceName: "site", ComposeProject: prefix + "-old", ConfigFiles: []string{filepath.Join(src.Config.ProjectsRoot, "site", "compose.yml")}}}
 	data, _ := json.Marshal(p)
 	if _, err := src.Store.DB.Exec("INSERT INTO projects(id,data) VALUES(?,?)", p.ID, data); err != nil {
 		t.Fatal(err)

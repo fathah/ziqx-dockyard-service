@@ -52,6 +52,7 @@ type Endpoint struct {
 type Host struct {
 	Config config.Config
 	Store  *state.Store
+	browse *projectDatabases
 }
 
 var hashRX = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -135,6 +136,9 @@ type container struct {
 	ID, Name, Image string
 	Labels          map[string]string
 	Env             []string
+	NetworkMode     string
+	Ports           map[string][]struct{ HostPort string }
+	Mounts          []struct{ Source, Destination, Type string }
 }
 
 func (c container) endpoint() (Endpoint, bool) {
@@ -190,7 +194,7 @@ func (h Host) containerSnapshot(ctx context.Context) ([]container, bool, error) 
 	}
 	var all []container
 	for batch := range slices.Chunk(ids, 16) {
-		args := []string{"inspect", "--type", "container", "--format", `{"ID":{{json .Id}},"Name":{{json .Name}},"Image":{{json .Config.Image}},"Labels":{{json .Config.Labels}},"Env":{{json .Config.Env}}}`}
+		args := []string{"inspect", "--type", "container", "--format", `{"ID":{{json .Id}},"Name":{{json .Name}},"Image":{{json .Config.Image}},"Labels":{{json .Config.Labels}},"Env":{{json .Config.Env}},"NetworkMode":{{json .HostConfig.NetworkMode}},"Ports":{{json .NetworkSettings.Ports}},"Mounts":{{json .Mounts}}}`}
 		rows, err := output(h.docker(ctx, append(args, batch...)...), "", 8<<20)
 		if err != nil {
 			return nil, true, err
@@ -224,10 +228,17 @@ func (h Host) Sources(ctx context.Context, s Selection) ([]Endpoint, error) {
 	if _, err := h.project(s); err != nil {
 		return nil, err
 	}
-	return h.Instances(ctx)
+	scoped, err := h.ForProject(ctx, s.Project)
+	if err != nil {
+		return nil, err
+	}
+	return scoped.Instances(ctx)
 }
 
 func (h Host) Instances(ctx context.Context) ([]Endpoint, error) {
+	if h.browse != nil {
+		return h.browse.instances, nil
+	}
 	out := []Endpoint{}
 	sockets, err := os.ReadDir(socketDir)
 	if err != nil && !os.IsNotExist(err) {
@@ -333,18 +344,31 @@ func (h Host) targets(ctx context.Context, a Header) ([]Endpoint, error) {
 	if err != nil {
 		return nil, err
 	}
+	owned, err := h.ownedContainers(target, cs)
+	if err != nil {
+		return nil, err
+	}
 	ret := []Endpoint{}
+	for _, c := range owned {
+		if e, pg := c.endpoint(); pg {
+			ret = append(ret, e)
+		}
+	}
+	return ret, nil
+}
+func (h Host) ownedContainers(target projectTarget, cs []container) ([]container, error) {
+	ret := []container{}
 	namespace := target.namespace
 	for _, c := range cs {
 		file := c.Labels["com.docker.compose.project.config_files"]
-		if c.Labels["com.docker.compose.project.working_dir"] != target.dir || (!slices.Contains(target.files, file) && target.instances[c.ID] != file) {
+		if file == "" || c.Labels["com.docker.compose.project.working_dir"] != target.dir || (!slices.Contains(target.files, file) && target.instances[c.ID] != file) {
 			continue
 		}
 		if st, err := os.Lstat(file); err != nil || !st.Mode().IsRegular() {
 			continue
 		}
-		e, pg := c.endpoint()
-		if e.Compose == "" || e.Service == "" {
+		e, _ := c.endpoint()
+		if e.Compose == "" || e.Service == "" || strings.EqualFold(c.Labels["com.docker.compose.oneoff"], "true") {
 			continue
 		}
 		if target.project != "" && e.Compose != target.namespace {
@@ -357,9 +381,7 @@ func (h Host) targets(ctx context.Context, a Header) ([]Endpoint, error) {
 			return nil, fail("PROJECT")
 		}
 		namespace = e.Compose
-		if pg {
-			ret = append(ret, e)
-		}
+		ret = append(ret, c)
 	}
 	return ret, nil
 }
@@ -522,6 +544,13 @@ func (h Host) Catalog(ctx context.Context, s Selection, id string) (Catalog, err
 	return h.catalog(ctx, s, id)
 }
 func (h Host) catalog(ctx context.Context, scope any, id string) (Catalog, error) {
+	if selection, ok := scope.(Selection); ok && selection.Source == h.Config.ServerID && h.browse == nil {
+		scoped, err := h.ForProject(ctx, selection.Project)
+		if err != nil {
+			return Catalog{}, err
+		}
+		return scoped.catalog(ctx, scope, id)
+	}
 	e, err := h.instance(ctx, id)
 	if err != nil {
 		return Catalog{}, err
@@ -535,6 +564,10 @@ func (h Host) catalog(ctx context.Context, scope any, id string) (Catalog, error
 	if err != nil {
 		return Catalog{}, err
 	}
+	if h.browse != nil && e.Kind == "host" {
+		allowed := h.browse.shared[e.ID]
+		result.Databases = slices.DeleteFunc(result.Databases, func(d Database) bool { return !allowed[d.Name] })
+	}
 	for i, d := range result.Databases {
 		if !validName(d.Name) || d.OID == 0 {
 			return result, fail("CATALOG")
@@ -545,6 +578,9 @@ func (h Host) catalog(ctx context.Context, scope any, id string) (Catalog, error
 }
 
 func (h Host) instance(ctx context.Context, id string) (Endpoint, error) {
+	if h.browse != nil {
+		return selectEndpoint(h.browse.instances, id)
+	}
 	if port, ok := hostPort(id); ok {
 		// Recheck only the selected socket. Reading a core database does not
 		// depend on inspecting all of the server's Docker containers.

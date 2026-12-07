@@ -29,12 +29,20 @@ def scan():
     links = {}
     linked_counts = {}
     rootdev = os.stat(ROOT).st_dev
+    # Bind mounts may share their parent's device number. A folder archive
+    # must not silently follow a mount into an external dataset.
+    prefix = os.fsencode(ROOT.rstrip("/") + "/")
+    with open("/proc/self/mountinfo", "rb") as mounts:
+        if any(line.split()[4].startswith(prefix) for line in mounts):
+            raise Blocked(43)
 
     def visit(parent, name, rel):
         before = os.stat(name, dir_fd=parent, follow_symlinks=False)
         mode = before.st_mode
         if before.st_dev != rootdev or not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode)):
             raise Blocked(43)
+        if name in (b"WiredTiger.wt", b"WiredTiger.turtle"):
+            raise Blocked(47)
         if name in PG_MARKERS:
             raise Blocked(42)
         field(tree, rel)

@@ -50,6 +50,7 @@ def provision():
     manifest = json.dumps(doc).encode()
     rev = "cmp-" + hashlib.sha256(manifest).hexdigest()
     (project / "compose" / (rev + ".yml")).write_bytes(manifest)
+    shutil.copy2(project / "source" / (release["compose_revision"] + ".yml"), project / "source" / (rev + ".yml"))
     release["compose_revision"] = rev
     db.execute("update projects set data=? where id='site'", (json.dumps(p),))
     db.commit()
@@ -95,7 +96,13 @@ def cli():
         mode = args[script+2]
         assert (mode == "restore") == ("readonly" not in mount)
         assert not (source and mode == "restore")
-        program = args[script+1].replace('ROOT = "/data"', "ROOT = " + repr(str(directory(volume) / "contents")))
+        if "type=bind" in mount:
+            target = Path(volume).resolve(strict=True)
+            assert target.is_relative_to("/docker") or target.is_relative_to("/var/lib/dockyard/migration-project-folders")
+            assert mode != "restore" or target.is_relative_to("/var/lib/dockyard/migration-project-folders")
+        else:
+            target = directory(volume) / "contents"
+        program = args[script+1].replace('ROOT = "/data"', "ROOT = " + repr(str(target)))
         os.execv(sys.executable, [sys.executable, "-I", "-B", "-c", program, *args[script+2:]])
     else:
         raise ValueError("unexpected fixture command")

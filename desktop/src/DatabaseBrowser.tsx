@@ -8,6 +8,7 @@ import {
   Table2,
 } from "lucide-react";
 import Button from "./Button";
+import MigrationSearchSelect from "./MigrationSearchSelect";
 import * as api from "./api";
 
 // Each selection owns its request. Unmounting on a server, database, or table
@@ -60,17 +61,21 @@ function Load<T>({
     );
   return <>{children(state.value)}</>;
 }
-type Connection = { account: string; endpoint: string; token: string };
+type Connection = { project: string; account: string; endpoint: string; token: string };
 const label = (t: api.BrowserTable) => `${t.schema}.${t.name}`;
 const cellText = (v: string | null) =>
   v === null ? "NULL" : v === "" ? "Empty string" : v;
 
 export default function DatabaseBrowser({
   account,
+  project,
   server,
+  name,
 }: {
   account: string;
+  project: string;
   server: string;
+  name: string;
 }) {
   const [generation, setGeneration] = useState(0);
   const [install, setInstall] = useState(false);
@@ -80,7 +85,7 @@ export default function DatabaseBrowser({
         <div>
           <h2>Databases</h2>
           <p className="muted">
-            Browse PostgreSQL on {server} in read-only mode.
+            Browse PostgreSQL for {name} on {server}.
           </p>
         </div>
         <Button
@@ -94,7 +99,7 @@ export default function DatabaseBrowser({
         </Button>
       </div>
       <Load
-        key={generation}
+        key={JSON.stringify([account, project, generation])}
         load={() => api.browserHelper(account, install)}
         pending={
           install ? "Setting up the migrator…" : "Checking database access…"
@@ -118,11 +123,11 @@ export default function DatabaseBrowser({
             </div>
           ) : (
             <Load
-              load={() => api.browseDatabase(account, "instances")}
+              load={() => api.browseDatabase(account, project, "instances")}
               pending="Finding PostgreSQL instances…"
             >
               {(instances) => (
-                <Instances account={account} instances={instances} />
+                <Instances project={project} account={account} instances={instances} />
               )}
             </Load>
           )
@@ -133,37 +138,32 @@ export default function DatabaseBrowser({
 }
 function Instances({
   account,
+  project,
   instances,
 }: {
   account: string;
+  project: string;
   instances: api.DatabaseEndpoint[];
 }) {
   const [endpoint, setEndpoint] = useState(
     instances.length === 1 ? instances[0].id : "",
   );
   if (!instances.length)
-    return <p>No running PostgreSQL instances were found on this server.</p>;
+    return <p>No running PostgreSQL instance is linked to this project.</p>;
   return (
     <>
-      <label className="db-picker">
-        PostgreSQL instance
-        <select value={endpoint} onChange={(e) => setEndpoint(e.target.value)}>
-          <option value="">Select an instance</option>
-          {instances.map((ep) => (
-            <option key={ep.id} value={ep.id}>
-              {ep.kind === "docker" ? `Docker · ${ep.name}` : ep.name}
-            </option>
-          ))}
-        </select>
-      </label>
+      <MigrationSearchSelect label="PostgreSQL instance" value={endpoint} onChange={setEndpoint} disabled={false}
+        placeholder="Select an instance" searchPlaceholder="Search project instances…"
+        options={instances.map(ep=>({value:ep.id, label:ep.name}))} />
       {endpoint && (
         <Load
           key={endpoint}
-          load={() => api.browseDatabase(account, "catalog", endpoint)}
+          load={() => api.browseDatabase(account, project, "catalog", endpoint)}
           pending="Loading databases…"
         >
           {(catalog) => (
             <Databases
+              project={project}
               account={account}
               endpoint={endpoint}
               catalog={catalog}
@@ -176,10 +176,12 @@ function Instances({
 }
 function Databases({
   account,
+  project,
   endpoint,
   catalog,
 }: {
   account: string;
+  project: string;
   endpoint: string;
   catalog: api.DatabaseCatalog;
 }) {
@@ -188,25 +190,17 @@ function Databases({
   );
   return (
     <>
-      <label className="db-picker">
-        Database
-        <select value={token} onChange={(e) => setToken(e.target.value)}>
-          <option value="">Select a database</option>
-          {catalog.databases.map((db) => (
-            <option key={db.token} value={db.token}>
-              {db.name}
-            </option>
-          ))}
-        </select>
-      </label>
+      <MigrationSearchSelect label="Database" value={token} onChange={setToken} disabled={false}
+        placeholder="Select a database" searchPlaceholder="Search databases…"
+        options={catalog.databases.map(db=>({value:db.token,label:db.name}))} />
       {token && (
         <Load
           key={token}
-          load={() => api.browseDatabase(account, "tables", endpoint, token)}
+          load={() => api.browseDatabase(account, project, "tables", endpoint, token)}
           pending="Loading schemas and tables…"
         >
           {(tables) => (
-            <Tables connection={{ account, endpoint, token }} tables={tables} />
+            <Tables connection={{ account, project, endpoint, token }} tables={tables} />
           )}
         </Load>
       )}
@@ -300,6 +294,7 @@ function Rows({
         load={() =>
           api.browseDatabase(
             c.account,
+            c.project,
             "rows",
             c.endpoint,
             c.token,
@@ -440,6 +435,7 @@ function Grid({
             load={() =>
               api.browseDatabase(
                 c.account,
+            c.project,
                 "cell",
                 c.endpoint,
                 c.token,

@@ -17,19 +17,22 @@ import (
 	"github.com/ziqx/ziqx-dockyard-service/internal/config"
 	"github.com/ziqx/ziqx-dockyard-service/internal/migration/prepare"
 	"github.com/ziqx/ziqx-dockyard-service/internal/process"
+	"github.com/ziqx/ziqx-dockyard-service/internal/secure"
 )
 
 type AppOption struct {
-	Service string `json:"service"`
-	Image   string `json:"image"`
-	Token   string `json:"token"`
+	Service    string `json:"service"`
+	Image      string `json:"image"`
+	Token      string `json:"token"`
+	ProjectEnv bool   `json:"project_env,omitempty"`
 }
 type AppPlan struct {
-	Folder   string      `json:"folder"`
-	Present  []string    `json:"present"`
-	Missing  []string    `json:"missing"`
-	Options  []AppOption `json:"options"`
-	Prepared string      `json:"prepared,omitempty"`
+	Folder   string            `json:"folder"`
+	Present  []string          `json:"present"`
+	Missing  []string          `json:"missing"`
+	Options  []AppOption       `json:"options"`
+	Prepared string            `json:"prepared,omitempty"`
+	Blocked  map[string]string `json:"blocked,omitempty"`
 }
 
 func (h Host) stagedAppFiles(project string) (setupFiles, error) {
@@ -73,28 +76,43 @@ func (h Host) stagedAppFiles(project string) (setupFiles, error) {
 			continue
 		}
 		s := Selection{r.Source, r.Destination, r.Project}
-		archives, err := h.Archives(s)
-		if err != nil {
-			return zero, err
-		}
-		for _, a := range archives {
-			if a.Folder != folder {
-				continue
+		var origin ProjectIdentity
+		if rec, e := readFolderRecord(h.Config.StateDir, string(owner)); e == nil && rec.Installed && rec.ProjectPath == dir && rec.ConfigDigest == r.Digest && rec.Selection == r.Selection {
+			origin = rec.ProjectIdentity
+		} else if f, e := privateFile(filepath.Join(h.Config.StateDir, ".mongo-setup-"+string(owner))); e == nil {
+			e = json.NewDecoder(io.LimitReader(f, 8192)).Decode(&origin)
+			f.Close()
+			if e != nil {
+				return zero, fail("APP_FOLDER")
 			}
-			f, err := h.setupFiles(s, a.ID, r.Service, r.Digest)
+		} else {
+			archives, err := h.Archives(s)
 			if err != nil {
 				return zero, err
 			}
-			if ok, err := f.checkFolder(); err != nil || !ok {
-				return zero, fail("SETUP_FOLDER")
-			}
-			for name := range f.files {
-				if _, err := os.Lstat(filepath.Join(dir, name)); err != nil {
-					return zero, fail("SETUP_FOLDER")
+			for _, a := range archives {
+				if a.Folder == folder {
+					origin = a.ProjectIdentity
+					break
 				}
 			}
-			return f, nil
 		}
+		if origin.Folder != folder {
+			continue
+		}
+		f, err := h.stagedSetupFiles(s, Header{Selection: s, ProjectIdentity: origin}, r.Service, r.Digest)
+		if err != nil {
+			return zero, err
+		}
+		if ok, e := f.checkFolder(); e != nil || !ok {
+			return zero, fail("SETUP_FOLDER")
+		}
+		for name := range f.files {
+			if _, e := os.Lstat(filepath.Join(dir, name)); e != nil {
+				return zero, fail("SETUP_FOLDER")
+			}
+		}
+		return f, nil
 	}
 	return zero, fail("APP_FOLDER")
 }
@@ -143,8 +161,8 @@ func (h Host) appContainers(ctx context.Context, f setupFiles, m setupModel) (ma
 	return items, nil
 }
 
-func safeAppImage(f setupFiles, name string, raw map[string]json.RawMessage) string {
-	image := jsonString(raw["image"])
+func reviewApp(f setupFiles, name string, raw map[string]json.RawMessage) (image, reason string) {
+	image = jsonString(raw["image"])
 	var active struct {
 		Image       string
 		Environment map[string]*string
@@ -152,11 +170,11 @@ func safeAppImage(f setupFiles, name string, raw map[string]json.RawMessage) str
 	var env map[string]*string
 	sameValue := func(a, b *string) bool { return a == b || a != nil && b != nil && *a == *b }
 	if !config.ServiceName.MatchString(name) || image == "" || len(image) > 512 || strings.HasPrefix(image, "-") ||
-		strings.ContainsAny(image, " \t\r\n") || postgresImage(image) || json.Unmarshal(f.resolved[name], &active) != nil || active.Image != image ||
-		(raw["environment"] != nil && json.Unmarshal(raw["environment"], &env) != nil) || !maps.EqualFunc(env, active.Environment, sameValue) {
-		return ""
+		strings.ContainsAny(image, " \t\r\n") || (postgresImage(image) || mongoImage(image)) || json.Unmarshal(f.resolved[name], &active) != nil || active.Image != image {
+		return "", "image"
 	}
-	for k, v := range raw {
+	for _, k := range slices.Sorted(maps.Keys(raw)) {
+		v := raw[k]
 		if bytes.Equal(v, []byte("null")) {
 			continue
 		}
@@ -165,27 +183,32 @@ func safeAppImage(f setupFiles, name string, raw map[string]json.RawMessage) str
 		case "labels":
 			var labels map[string]string
 			if json.Unmarshal(v, &labels) != nil {
-				return ""
+				return "", "compose"
 			}
 			for label := range labels {
 				if strings.HasPrefix(label, "com.docker.compose.") || strings.HasPrefix(label, "io.ziqx.dockyard.") {
-					return ""
+					return "", "compose"
 				}
 			}
 		case "network_mode":
 			if jsonString(v) != "none" {
-				return ""
+				return "", "compose"
 			}
+		case "volumes", "volumes_from":
+			return "", "storage"
 		default:
 			// Includes persistent mounts, host devices, hooks, builds and replicas.
-			return ""
+			return "", "compose"
 		}
 	}
-	return image
+	if (raw["environment"] != nil && json.Unmarshal(raw["environment"], &env) != nil) || !maps.EqualFunc(env, active.Environment, sameValue) {
+		return "", "environment"
+	}
+	return image, ""
 }
 
 func (h Host) appPlan(ctx context.Context, f setupFiles) (AppPlan, setupModel, map[string]appContainer, error) {
-	p := AppPlan{Folder: f.dir, Present: []string{}, Missing: []string{}, Options: []AppOption{}}
+	p := AppPlan{Folder: f.dir, Present: []string{}, Missing: []string{}, Options: []AppOption{}, Blocked: map[string]string{}}
 	m, err := h.resolveSetup(ctx, f, f.dir)
 	if err != nil {
 		return p, m, nil, err
@@ -195,12 +218,22 @@ func (h Host) appPlan(ctx context.Context, f setupFiles) (AppPlan, setupModel, m
 		return p, m, nil, err
 	}
 	// Prove that the running database still has its dedicated migration volume.
-	dbPlan, err := setupOptions(f, m, f.owner)
-	if err != nil {
+	if err = checkSetupDeclarations(f, m); err != nil {
 		return p, m, nil, err
 	}
+	var databases []SetupOption
+	for name, svc := range m.Services {
+		image := jsonString(svc["image"])
+		if !postgresImage(image) && !mongoImage(image) {
+			continue
+		}
+		option, e := databaseServiceOption(f, m, name, f.owner, mongoImage(image))
+		if e == nil {
+			databases = append(databases, option)
+		}
+	}
 	verifiedDB := false
-	for _, db := range dbPlan.Options {
+	for _, db := range databases {
 		c := items[db.Service]
 		if c.Status != "running" || c.Image != db.Image {
 			continue
@@ -225,9 +258,19 @@ func (h Host) appPlan(ctx context.Context, f setupFiles) (AppPlan, setupModel, m
 			continue
 		}
 		p.Missing = append(p.Missing, service)
-		if image := safeAppImage(f, service, m.Services[service]); image != "" {
-			p.Options = append(p.Options, AppOption{service, image, sum([]string{binding, service, image})})
+		image, reason := reviewApp(f, service, m.Services[service])
+		var projected []byte
+		if reason == "environment" {
+			projected, image = h.reviewProjectEnv(ctx, f, service, m)
+			if image != "" {
+				reason = ""
+			}
 		}
+		if reason != "" {
+			p.Blocked[service] = reason
+			continue
+		}
+		p.Options = append(p.Options, AppOption{Service: service, Image: image, ProjectEnv: len(projected) > 0, Token: sum([]any{binding, service, image, projected})})
 	}
 	return p, m, items, nil
 }
@@ -331,9 +374,26 @@ func (h Host) PrepareApp(ctx context.Context, project, approval string) (AppPlan
 	if err != nil {
 		return zero, err
 	}
-	current, _, _, err := h.appPlan(ctx, f)
+	current, freshModel, _, err := h.appPlan(ctx, f)
 	if err != nil || !slices.Contains(current.Options, opt) {
 		return zero, fail("APP_CHANGED")
+	}
+	if opt.ProjectEnv {
+		data, image := h.reviewProjectEnv(ctx, f, opt.Service, freshModel)
+		if len(data) == 0 || image != opt.Image {
+			return zero, fail("APP_CHANGED")
+		}
+		// Record the two accepted hashes first so an interrupted file replacement can be retried.
+		previous, err := f.currentCompose()
+		if err != nil {
+			return zero, err
+		}
+		if err = secure.Atomic(f.appReceipt(), []byte(sum(previous)+"\n"+sum(data)), 0600); err != nil {
+			return zero, err
+		}
+		if err = secure.Atomic(filepath.Join(f.dir, f.file), data, 0600); err != nil {
+			return zero, err
+		}
 	}
 	args := append(f.args(f.dir), "up", "--no-start", "--no-deps", "--no-build", "--no-recreate", "--pull", "never", opt.Service)
 	name := jsonString(m.Services[opt.Service]["container_name"])

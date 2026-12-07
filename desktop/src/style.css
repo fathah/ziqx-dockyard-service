@@ -4436,8 +4436,7 @@ div.configuration-note p {
 .db-heading, .db-pager { display: flex; align-items: center; justify-content: space-between; gap: .65rem; flex-wrap: wrap; }
 .db-heading h2, .db-heading h3, .db-heading h4 { margin: 0; overflow-wrap: anywhere; }
 .db-heading p { margin: .35rem 0 .65rem; }
-.db-browser .db-picker { display: inline-flex; vertical-align: top; flex-direction: column; gap: .35rem; margin: .65rem .8rem .65rem 0; max-width: 100%; }
-.db-picker select { min-width: 12rem; max-width: 100%; }
+.db-browser .migration-search { width: min(100%, 28rem); margin-block: .75rem; }
 .db-workspace { display: grid; grid-template-columns: minmax(10rem, 22%) minmax(0,1fr); margin-top: .65rem; border: 1px solid var(--line); border-radius: .7rem; overflow: hidden; }
 .db-workspace aside { border-right: 1px solid var(--line); padding: .65rem; }
 .db-search { display: flex; align-items: center; gap: .4rem; border-bottom: 1px solid var(--line); margin-bottom: .45rem; }

@@ -1093,9 +1093,6 @@ function App() {
               {page === "security" ? (
                 <Security
                   initialTab={initialServerTab}
-                  migration={
-                    migrationServer && <ServerMigration key={activeServer} {...migrationServer} />
-                  }
                   profile={session.profile}
                   unlocked={session.unlocked && !preview}
                   native={api.native}
@@ -1144,8 +1141,10 @@ function App() {
                 />
               ) : project ? (
                 <ProjectDetail
-                  key={project.id + String(preview)}
+                  key={JSON.stringify([activeServer, project.id, preview])}
                   project={project}
+                  databases={api.native && !preview && session.unlocked && activeServer && session.profile?.server_ip &&
+                    <DatabaseBrowser account={activeServer} project={project.id} name={project.app_id} server={session.profile.name || session.profile.server_id} />}
                   migration={
                     migrationServer && (
                       <ServerMigration
@@ -1199,11 +1198,8 @@ function App() {
                   perform={perform}
                   back={() => setSelected(null)}
                   openServerDetails={() => openServerDetails()}
-                  browseDatabases={
-                    api.native && !preview && session.unlocked && activeServer && session.profile?.server_ip
-                      ? () => openServerDetails("databases")
-                      : undefined
-                  }
+                  databases={api.native && !preview && session.unlocked && activeServer && session.profile?.server_ip &&
+                    <DatabaseBrowser account={activeServer} project={observedProject.id} name={observedProject.name} server={session.profile.name || session.profile.server_id} />}
                 />
               ) : page === "projects" ? (
                 <Projects
@@ -1812,6 +1808,7 @@ function Stat({
 }
 export function ProjectDetail({
   project: p,
+  databases,
   migration,
   initialTab = "overview",
   preview,
@@ -1828,6 +1825,7 @@ export function ProjectDetail({
 }: {
   project: Project;
   migration?: ReactNode;
+  databases?: ReactNode;
   preview: boolean;
   enabled?: boolean;
   open: (m: Modal) => void;
@@ -2094,6 +2092,7 @@ export function ProjectDetail({
           { id: "releases", label: "Releases", icon: History },
           { id: "logs", label: "Logs", icon: Terminal },
           { id: "domains", label: "Domains", icon: Globe2 },
+          { id: "databases", label: "Databases", icon: Database },
           { id: "migrate", label: "Migrate", icon: Server },
         ].map(({ id, label }) => (
           <Button
@@ -2116,6 +2115,7 @@ export function ProjectDetail({
           </Button>
         ))}
       </nav>
+      {tab === "databases" && (databases || <section className="panel"><h2>Databases</h2><p>Unlock the server to browse this project’s PostgreSQL instances.</p></section>)}
       {migrationOpened && (
         <div hidden={tab !== "migrate"}>
           {p.mode !== "compose" || p.state !== "running" || !p.slots[p.active_slot ?? ""]?.id ? (
@@ -2876,7 +2876,7 @@ function ObservedProjectDetail({
   perform,
   back,
   openServerDetails,
-  browseDatabases,
+  databases,
 }: {
   project: Inventory["projects"][number];
   serverName: string;
@@ -2886,9 +2886,11 @@ function ObservedProjectDetail({
   perform: (mutation: unknown) => Promise<void>;
   back: () => void;
   openServerDetails: () => void;
-  browseDatabases?: () => void;
+  databases?: ReactNode;
 }) {
   const [reviewOpen, setReviewOpen] = useState(false);
+  const [tab, setTab] = useState("Overview");
+  const browseDatabases = databases ? () => {setReviewOpen(false);setTab("Databases")} : undefined;
   const sites = (inventory?.sites ?? []).filter((site) =>
     site.project_ids.includes(project.id),
   );
@@ -2911,11 +2913,6 @@ function ObservedProjectDetail({
         </div>
         <div className="heading-actions">
           <Tag>Existing Compose · read-only</Tag>
-          {browseDatabases && (
-            <Button type="button" className="button" onClick={browseDatabases}>
-              <Database size={15} /> Browse databases
-            </Button>
-          )}
           <Button
             type="button"
             className="button primary"
@@ -2925,6 +2922,12 @@ function ObservedProjectDetail({
           </Button>
         </div>
       </div>
+      <nav className="tabs project-tabs" aria-label="Project sections">
+        {["Overview", "Databases", "Migrate"].map(label => <Button key={label} type="button" aria-pressed={tab===label} className={tab===label?"selected":""} onClick={()=>setTab(label)}>{label}</Button>)}
+      </nav>
+      {tab === "Databases" && (databases || <section className="panel"><h2>Databases</h2><p>Unlock the server to browse this project’s PostgreSQL instances.</p></section>)}
+      {tab === "Migrate" && <section className="panel"><h2>Migrate {project.name}</h2><p>Enable project management to prepare a copy on another server.</p><Button className="button primary" onClick={()=>setReviewOpen(true)}>Review project</Button></section>}
+      {tab === "Overview" && <>
       <div className="detail-meta">
         <Tag tone={project.present ? "green" : "red"}>
           {project.present ? "Folder present" : "Folder missing"}
@@ -2980,6 +2983,7 @@ function ObservedProjectDetail({
           Some metadata could not be read: {project.warnings.join(", ")}.
         </div>
       )}
+      </>}
       {reviewOpen && (
         <LocalManagementReview
           project={project}
@@ -3225,7 +3229,6 @@ function AuditView({
 function Security({
   initialTab,
   profile: p,
-  migration,
   unlocked,
   native,
   busy,
@@ -3243,7 +3246,6 @@ function Security({
 }: {
   initialTab: ServerDetailsTab;
   profile: Profile | null;
-  migration: ReactNode;
   unlocked: boolean;
   native: boolean;
   busy: boolean;
@@ -3477,21 +3479,6 @@ function Security({
                   : !p?.server_ip
                     ? "Connect an enrolled VPS to check for updates."
                     : "Unlock with Touch ID from the Connection tab to check for updates."}
-              </p>
-            </section>
-          )
-        }
-        databases={
-          p && native && unlocked && activeServer ? <DatabaseBrowser key={activeServer} account={activeServer} server={p.name || p.server_id}/> :
-          <section className="panel"><h2>Databases</h2><p className="muted">Unlock an enrolled server in Dockyard Desktop to browse PostgreSQL tables and rows.</p></section>
-        }
-        migration={
-          migration || (
-            <section className="panel">
-              <h2>Service migration</h2>
-              <p className="muted">
-                Open Dockyard Desktop and unlock the source server to prepare a
-                service on another saved server.
               </p>
             </section>
           )

@@ -55,13 +55,17 @@ func (h Host) root(s Selection, create bool) (string, error) {
 	return dir, privateDir(dir)
 }
 func privateFile(path string) (*os.File, error) {
+	return regularFile(path, true)
+}
+
+func regularFile(path string, requirePrivate bool) (*os.File, error) {
 	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
 	f := os.NewFile(uintptr(fd), path)
 	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm() != 0600 || st.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+	if err != nil || !st.Mode().IsRegular() || requirePrivate && (st.Mode().Perm() != 0600 || st.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid())) {
 		f.Close()
 		return nil, fail("STORAGE")
 	}

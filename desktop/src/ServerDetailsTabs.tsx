@@ -1,9 +1,7 @@
 import { useId, useRef, useState, type ReactNode } from "react";
 import {
   Activity,
-  ArrowRightLeft,
   Download,
-  Database,
   Server,
   ServerCog,
   ShieldCheck,
@@ -16,8 +14,6 @@ const tabs = [
   { id: "access", label: "Access & health", icon: Activity },
   { id: "security", label: "Security", icon: ShieldCheck },
   { id: "updates", label: "Updates", icon: Download },
-  { id: "databases", label: "Databases", icon: Database },
-  { id: "migration", label: "Migration", icon: ArrowRightLeft },
 ] as const;
 export type ServerDetailsTab = (typeof tabs)[number]["id"];
 
@@ -72,9 +68,7 @@ export default function ServerDetailsTabs({
           hidden={selected !== tab.id}
           tabIndex={0}
         >
-          {((tab.id !== "migration" && tab.id !== "databases") ||
-            selected === tab.id) &&
-            content[tab.id]}
+          {content[tab.id]}
         </div>
       ))}
     </div>

@@ -8,18 +8,25 @@ import {
   Database,
   LoaderCircle,
   Plus,
+  Terminal,
 } from "lucide-react";
 import Button from "./Button";
 import * as api from "./api";
 import { isPostgresImage } from "./MigrationServicePicker";
 import type { Inventory } from "./types";
 
+const reviewReason = {
+  image: "The Compose image differs from the active release. Check the image and tag in the project folder.",
+  environment: "The app’s environment differs from its source release. Check the project’s .env and service env_file.",
+  storage: "This service mounts persistent storage. Copy its data from the source project’s Migrate tab before creating the container.",
+  compose: "This service needs Compose settings outside automatic preparation. Review its service definition on the destination.",
+};
 type Services = Inventory["projects"][number]["services"];
 type Check =
   | { kind: "checking" }
   | { kind: "helper" }
   | { kind: "plan"; plan: api.AppPreparation }
-  | { kind: "error"; message: string };
+  | { kind: "error"; message: string; image?: string };
 
 export function DestinationServices({
   plan,
@@ -76,6 +83,9 @@ export function DestinationServices({
               <StateIcon size={13} aria-hidden="true" />
               {present ? "Present" : option ? "To create" : "Needs review"}
             </span>
+            {!present && !option && plan.blocked?.[name] && (
+              <p className="destination-review-reason">{reviewReason[plan.blocked[name]]}</p>
+            )}
           </li>
         );
       })}
@@ -104,6 +114,7 @@ export default function PrepareAppContainer({
 }) {
   const [check, setCheck] = useState<Check>({ kind: "checking" });
   const [selection, setSelection] = useState("");
+  const [terminalError, setTerminalError] = useState("");
   const [details, setDetails] = useState(false);
   const detailId = useId();
   const active = useRef(false);
@@ -177,7 +188,8 @@ export default function PrepareAppContainer({
       // The native confirmation was dismissed before writing. The next attempt
       // will still obtain and compare a fresh reviewed token on the server.
       if (active.current && String(e) !== "Preparation cancelled.") {
-        setCheck({ kind: "error", message: String(e) });
+        const message = String(e);
+        setCheck({ kind: "error", message, image: message.includes("could not pull or inspect") ? option.image : undefined });
       }
     } finally {
       if (active.current) setBusy(false);
@@ -199,6 +211,18 @@ export default function PrepareAppContainer({
             {check.message}
           </p>
         )}
+        {check.kind === "error" && check.image && (
+          <div className="project-review-details">
+            <code>{check.image}</code>
+            {check.image.startsWith("ghcr.io/") && (
+              <details>
+                <summary>GitHub Packages access</summary>
+                <p>In the server’s root terminal, run <code>docker login ghcr.io -u YOUR_GITHUB_USERNAME</code>. At the password prompt, paste a classic token with <code>read:packages</code>.</p>
+              </details>
+            )}
+          </div>
+        )}
+        {terminalError && <p role="alert">{terminalError}</p>}
         {plan && (
           <>
             <DestinationServices
@@ -215,13 +239,9 @@ export default function PrepareAppContainer({
                   : ""}
                 The app stays stopped while you finish syncing data.
               </p>
-            ) : (
-              <p className="project-review-hint">
-                {plan.missing.length
-                  ? "Review the missing services’ storage and Compose settings before creating them."
-                  : "All listed containers are present. Check the project again to enable management."}
-              </p>
-            )}
+            ) : plan.missing.length === 0 ? (
+              <p className="project-review-hint">All containers are present. Recheck the project to enable management.</p>
+            ) : <p className="project-review-hint">Project folder <code>{plan.folder}</code></p>}
             <div
               hidden={!details}
               id={detailId}
@@ -270,6 +290,12 @@ export default function PrepareAppContainer({
             >
               Details <ChevronDown size={13} />
             </Button>
+          )}
+          {(check.kind === "error" || (plan && !plan.options.length && plan.missing.length > 0)) && (
+            <Button className="button" disabled={busy} onClick={() => {
+              setTerminalError("");
+              void api.openTerminalWindow(account).catch(e => setTerminalError(String(e)));
+            }}><Terminal size={15} /> Open server terminal</Button>
           )}
           {check.kind === "helper" ? (
             <Button

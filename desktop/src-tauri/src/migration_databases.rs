@@ -477,6 +477,7 @@ pub async fn database_browse(
     app: AppHandle,
     c: State<'_, Control>,
     server_account: String,
+    project: String,
     view: BrowseView,
     endpoint: String,
     token: String,
@@ -485,6 +486,9 @@ pub async fn database_browse(
     column_offset: u16,
     row_version: String,
 ) -> Result<serde_json::Value, String> {
+    if !protocol::id(&project) {
+        return Err("Choose a project to browse its databases.".into());
+    }
     let _gate = c.server_gate.lock().await;
     let (host, _, lease) = super::active_host(&c, &server_account).await?;
     native_task(&c, move || {
@@ -492,10 +496,12 @@ pub async fn database_browse(
         let page = offset.to_string();
         let column = column_offset.to_string();
         let (mode, args): (&str, Vec<&str>) = match view {
-            BrowseView::Instances => ("browse-instances", vec![]),
-            BrowseView::Catalog if valid_endpoint(&endpoint) => ("browse-catalog", vec![&endpoint]),
+            BrowseView::Instances => ("browse-project-instances", vec![&project]),
+            BrowseView::Catalog if valid_endpoint(&endpoint) => {
+                ("browse-project-catalog", vec![&project, &endpoint])
+            }
             BrowseView::Tables if valid_endpoint(&endpoint) && hex_digest(&token) => {
-                ("browse-tables", vec![&endpoint, &token])
+                ("browse-project-tables", vec![&project, &endpoint, &token])
             }
             BrowseView::Rows
                 if valid_endpoint(&endpoint)
@@ -506,7 +512,10 @@ pub async fn database_browse(
                     && column_offset <= 1600
                     && column_offset % 32 == 0 =>
             {
-                ("browse-rows", vec![&endpoint, &token, &oid, &page, &column])
+                (
+                    "browse-project-rows",
+                    vec![&project, &endpoint, &token, &oid, &page, &column],
+                )
             }
             BrowseView::Cell
                 if valid_endpoint(&endpoint)
@@ -522,8 +531,16 @@ pub async fn database_browse(
                         .all(|part| part.parse::<u32>().is_ok()) =>
             {
                 (
-                    "browse-cell",
-                    vec![&endpoint, &token, &oid, &page, &column, &row_version],
+                    "browse-project-cell",
+                    vec![
+                        &project,
+                        &endpoint,
+                        &token,
+                        &oid,
+                        &page,
+                        &column,
+                        &row_version,
+                    ],
                 )
             }
             _ => return Err("Refresh the database and select a table.".into()),

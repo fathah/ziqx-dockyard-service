@@ -1,6 +1,10 @@
 import { Box, Database, Globe } from "lucide-react";
 import type { Project, Service } from "./types";
 
+export function isMongoImage(image = "") {
+  return image.split("@")[0].split("/").pop()?.split(":")[0] === "mongo";
+}
+
 export function isPostgresImage(image = "") {
   const repository = image.split("@")[0].split("/").pop()?.split(":")[0];
   return [
@@ -53,7 +57,8 @@ export default function MigrationServicePicker({
       </legend>
       <div>
         {services.map((entry) => {
-          const database = isPostgresImage(entry.image);
+          const mongo = isMongoImage(entry.image);
+          const database = mongo || isPostgresImage(entry.image);
           const Icon = database
             ? Database
             : entry.name === routed
@@ -76,7 +81,9 @@ export default function MigrationServicePicker({
                 <strong>{entry.name}</strong>
                 <small>
                   {database
-                    ? "PostgreSQL database"
+                    ? mongo
+                      ? "MongoDB database"
+                      : "PostgreSQL database"
                     : entry.name === routed
                       ? "Serves application traffic"
                       : entry.image || "Compose service"}

@@ -105,25 +105,19 @@ test("the project Migrate tab pins the project and lists only other ready server
   }
 });
 
-test("the destination database shortcut opens the browser without mounting Migration", async () => {
-  const vite = await createServer({
-    server: { middlewareMode: true, hmr: false, ws: false },
-    appType: "custom",
-  });
+test("database browsing and migration are project sections", async () => {
+  const vite = await createServer({ server: { middlewareMode: true, hmr: false, ws: false }, appType: "custom" });
   try {
     const { default: Tabs } = await vite.ssrLoadModule("/src/ServerDetailsTabs.tsx");
-    const panels = { databases: "Destination database browser", migration: "Cross-server migration workspace" };
-    const normal = renderToStaticMarkup(React.createElement(Tabs, panels));
-    assert.match(normal, /id="[^"]*-connection-tab"[^>]*aria-selected="true"/);
-    assert.doesNotMatch(normal, /Destination database browser|Cross-server migration workspace/);
-
-    const shortcut = renderToStaticMarkup(React.createElement(Tabs, { ...panels, initialTab: "databases" }));
-    assert.match(shortcut, /id="[^"]*-databases-tab"[^>]*aria-selected="true"/);
-    assert.match(shortcut, /Destination database browser/);
-    assert.doesNotMatch(shortcut, /Cross-server migration workspace/);
-  } finally {
-    await vite.close();
-  }
+    const html = renderToStaticMarkup(React.createElement(Tabs, {}));
+    assert.match(html, /id="[^"]*-connection-tab"[^>]*aria-selected="true"/);
+    assert.doesNotMatch(html, /(?:migration|databases)-tab/);
+    const { ProjectDetail } = await vite.ssrLoadModule("/src/App.tsx");
+    const project = {id:"shop-id", app_id:"shop", environment:"production", mode:"compose", state:"running", active_slot:"blue", slots:{blue:{id:"rel-id",port:1234}}, domains:[], releases:[]};
+    const detail = renderToStaticMarkup(React.createElement(ProjectDetail, {project,preview:true,initialTab:"databases",databases:"Only shop databases"}));
+    assert.match(detail, /Only shop databases/);
+    assert.match(detail, />Migrate</);
+  } finally { await vite.close(); }
 });
 
 test("the destination app requires a review before container preparation", async () => {
@@ -137,7 +131,7 @@ test("the destination app requires a review before container preparation", async
     const html = renderToStaticMarkup(React.createElement(Prepare, props));
     assert.match(html, /Checking containers/);
     assert.doesNotMatch(html, /<button/);
-    const plan = { present: ["postgres"], missing: ["web", "worker", "storage"], options: [
+    const plan = { blocked: {storage:"storage"}, present: ["postgres"], missing: ["web", "worker", "storage"], options: [
       {service: "web", image: "example/web:latest", token: "first"},
       {service: "worker", image: "example/worker:latest", token: "second"},
     ] };
@@ -147,6 +141,7 @@ test("the destination app requires a review before container preparation", async
     assert.match(list, /web<\/strong>.*?To create/s);
     assert.match(list, /storage<\/strong>.*?Needs review/s);
     assert.match(list, /postgres<\/strong>.*?Present/s);
+    assert.match(list, /Copy its data from the source project/);
     assert.equal(list.match(/type="radio"/g)?.length, 2);
     assert.equal(list.match(/checked=""/g)?.length, 1);
     assert.doesNotMatch(list, /example\/web|first|second/);

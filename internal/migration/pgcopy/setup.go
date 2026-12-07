@@ -42,11 +42,12 @@ type SetupPlan struct {
 	Options []SetupOption `json:"options"`
 }
 type setupFiles struct {
-	name, file, dir, owner string
-	files                  map[string][]byte
-	resolved               map[string]json.RawMessage
-	reviewCompose          []byte
-	dirs                   map[string]bool
+	name, file, dir, owner, stateDir string
+	files                            map[string][]byte
+	resolved                         map[string]json.RawMessage
+	reviewCompose                    []byte
+	dirs                             map[string]bool
+	resources                        map[string]bool
 }
 
 func postgresImage(image string) bool {
@@ -62,7 +63,12 @@ func (h Host) setupFiles(s Selection, archive, app, digest string) (setupFiles, 
 	if err != nil {
 		return f, err
 	}
-	t, err := h.projectTarget(a.Header)
+	return h.stagedSetupFiles(s, a.Header, app, digest)
+}
+
+func (h Host) stagedSetupFiles(s Selection, a Header, app, digest string) (setupFiles, error) {
+	var f setupFiles
+	t, err := h.projectTarget(a)
 	if err != nil {
 		return f, err
 	}
@@ -107,7 +113,8 @@ func (h Host) setupFiles(s Selection, archive, app, digest string) (setupFiles, 
 	if sourceDir == "" {
 		sourceDir = t.dir
 	}
-	name, portable, err := portableSetupCompose(raw, files, sourceDir, a.ComposeFile)
+	resources := make(map[string]bool)
+	name, portable, err := portableSetupCompose(raw, files, sourceDir, a.ComposeFile, resources)
 	if err != nil {
 		return f, err
 	}
@@ -122,7 +129,7 @@ func (h Host) setupFiles(s Selection, archive, app, digest string) (setupFiles, 
 		return f, fail("SETUP_PROJECT_NAME")
 	}
 	owner := sum([]string{s.Source, s.Destination, s.Project, m.Folder, digest})
-	return setupFiles{name: name, file: a.ComposeFile, dir: t.dir, owner: owner, files: files, resolved: compiled.Services, reviewCompose: portable, dirs: dirs}, nil
+	return setupFiles{name: name, file: a.ComposeFile, dir: t.dir, owner: owner, stateDir: h.Config.StateDir, files: files, resolved: compiled.Services, reviewCompose: portable, dirs: dirs, resources: resources}, nil
 }
 
 func (f setupFiles) args(dir string) []string {
@@ -146,6 +153,7 @@ func (f setupFiles) checkFolder() (bool, error) {
 	if err != nil || string(binding) != f.owner {
 		return false, fail("SETUP_FOLDER")
 	}
+	full := f.fullFolder()
 	err = filepath.WalkDir(f.dir, func(path string, e fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -161,16 +169,26 @@ func (f setupFiles) checkFolder() (bool, error) {
 			return nil
 		}
 		want, ok := f.files[name]
+		if full && !ok && !f.dirs[name] {
+			if e.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
 		if !ok || !e.Type().IsRegular() {
 			return fail("SETUP_FOLDER")
 		}
-		file, err := privateFile(path)
+		file, err := regularFile(path, !(full && f.resources[name]))
 		if err != nil {
 			return fail("SETUP_FOLDER")
 		}
-		b, err := io.ReadAll(io.LimitReader(file, int64(len(want))+1))
+		limit := int64(len(want))
+		if name == f.file {
+			limit = max(limit, maxPreparedCompose)
+		}
+		b, err := io.ReadAll(io.LimitReader(file, limit+1))
 		file.Close()
-		if err != nil || !bytes.Equal(b, want) {
+		if err != nil || !bytes.Equal(b, want) && !(name == f.file && f.matchesAppCompose(b)) {
 			return fail("SETUP_FOLDER")
 		}
 		return nil
@@ -222,12 +240,16 @@ type setupModel struct {
 }
 
 func (h Host) resolveSetup(ctx context.Context, f setupFiles, dir string, profileArgs ...string) (setupModel, error) {
-	var model setupModel
 	args := append(f.args(dir), profileArgs...)
+	return h.readSetupModel(ctx, args, "")
+}
+
+func (h Host) readSetupModel(ctx context.Context, args []string, compose string) (setupModel, error) {
+	var model setupModel
 	cmd := h.docker(ctx, append(args, "config", "--format", "json")...)
 	var diagnostic bytes.Buffer
 	cmd.Stderr = &process.Capped{W: &diagnostic, Limit: 8 << 10}
-	data, err := output(cmd, "", 4<<20)
+	data, err := output(cmd, compose, 4<<20)
 	if err != nil {
 		// Compose diagnostics can contain environment values. Return fixed
 		// categories so a failure is actionable without emitting those values.
@@ -254,10 +276,14 @@ func jsonString(v json.RawMessage) string {
 }
 
 func setupOption(f setupFiles, model setupModel, svc, archive string) (SetupOption, error) {
+	return databaseServiceOption(f, model, svc, archive, false)
+}
+
+func databaseServiceOption(f setupFiles, model setupModel, svc, archive string, mongo bool) (SetupOption, error) {
 	raw := model.Services[svc]
 	image := jsonString(raw["image"])
 	opt := SetupOption{Service: svc, Image: image}
-	if !config.ServiceName.MatchString(svc) || !postgresImage(image) {
+	if !config.ServiceName.MatchString(svc) || (!mongo && !postgresImage(image) || mongo && !mongoImage(image)) {
 		return opt, fail("SETUP_SERVICE")
 	}
 	// A fresh standalone database may use its normal environment, healthcheck
@@ -269,6 +295,23 @@ func setupOption(f setupFiles, model setupModel, svc, archive string) (SetupOpti
 		}
 		switch key {
 		case "image", "environment", "volumes", "networks", "restart", "healthcheck", "expose", "ports", "container_name", "shm_size", "mem_limit", "cpus", "logging", "labels", "profiles", "network_mode", "stop_grace_period", "init", "user", "platform":
+		case "pull_policy":
+			policy := jsonString(value)
+			if !slices.Contains([]string{"always", "missing", "if_not_present", "never", "daily", "weekly"}, policy) && !(strings.HasPrefix(policy, "every_") && len(policy) > len("every_")) {
+				return opt, fail("SETUP_PULL_POLICY")
+			}
+		case "security_opt":
+			var options []string
+			if json.Unmarshal(value, &options) != nil {
+				return opt, fail("SETUP_SERVICE")
+			}
+			for _, option := range options {
+				switch option {
+				case "no-new-privileges", "no-new-privileges:true", "no-new-privileges=true":
+				default:
+					return opt, fail("SETUP_SERVICE")
+				}
+			}
 		default:
 			return opt, fail("SETUP_SERVICE")
 		}
@@ -311,18 +354,17 @@ func setupOption(f setupFiles, model setupModel, svc, archive string) (SetupOpti
 	if raw["environment"] != nil && json.Unmarshal(raw["environment"], &env) != nil {
 		return opt, fail("SETUP_ENV")
 	}
-	for _, key := range []string{"POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_DB", "PGDATA", "POSTGRES_INITDB_ARGS", "POSTGRES_HOST_AUTH_METHOD"} {
-		if env[key] != active.Environment[key] {
-			return opt, fail("SETUP_ENV")
+	if mongo {
+		for _, key := range []string{"MONGO_INITDB_DATABASE", "MONGO_INITDB_ROOT_USERNAME", "MONGO_INITDB_ROOT_PASSWORD"} {
+			if env[key] != active.Environment[key] || env[key+"_FILE"] != "" {
+				return opt, fail("MONGO_CONFIG")
+			}
 		}
-	}
-	if env["POSTGRES_PASSWORD"] == "" || strings.EqualFold(env["POSTGRES_HOST_AUTH_METHOD"], "trust") {
-		return opt, fail("SETUP_ENV")
-	}
-	for key := range env {
-		if strings.HasPrefix(key, "POSTGRES_") && strings.HasSuffix(key, "_FILE") {
-			return opt, fail("SETUP_ENV")
+		if v.Target != "/data/db" {
+			return opt, fail("MONGO_CONFIG")
 		}
+	} else if err := validatePostgresSetupEnv(env, active.Environment); err != nil {
+		return opt, err
 	}
 	for name, sibling := range model.Services {
 		if name == svc || sibling["volumes"] == nil {
@@ -341,10 +383,10 @@ func setupOption(f setupFiles, model setupModel, svc, archive string) (SetupOpti
 	// The fresh cluster must initialize on the reviewed named volume.
 	base := filepath.Clean(v.Target)
 	data := env["PGDATA"]
-	if data == "" && base != "/var/lib/postgresql/data" && base != "/var/lib/postgresql" {
+	if !mongo && data == "" && base != "/var/lib/postgresql/data" && base != "/var/lib/postgresql" {
 		return opt, fail("SETUP_VOLUME")
 	}
-	if data != "" && (base == "/" || !filepath.IsAbs(base) || !(data == base || strings.HasPrefix(data, base+"/"))) {
+	if !mongo && data != "" && (base == "/" || !filepath.IsAbs(base) || !(data == base || strings.HasPrefix(data, base+"/"))) {
 		return opt, fail("SETUP_VOLUME")
 	}
 	opt.Volume = def.Name
@@ -353,19 +395,27 @@ func setupOption(f setupFiles, model setupModel, svc, archive string) (SetupOpti
 	return opt, nil
 }
 
-func setupOptions(f setupFiles, m setupModel, archive string) (SetupPlan, error) {
-	p := SetupPlan{Folder: f.dir}
-	// Compose can prepare resources before starting the requested service.
-	// Check every declaration for external/shared drivers, even on siblings.
-	for key, v := range m.Volumes {
-		if !config.ServiceName.MatchString(key) || v.External || v.Name != f.name+"_"+key || (v.Driver != "" && v.Driver != "local") || len(v.Options) > 0 {
-			return p, fail("SETUP_VOLUME")
+func validatePostgresSetupEnv(env, active map[string]string) error {
+	for _, key := range []string{"POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_DB", "PGDATA", "POSTGRES_INITDB_ARGS", "POSTGRES_HOST_AUTH_METHOD"} {
+		if env[key] != active[key] {
+			return fail("SETUP_ENV")
 		}
 	}
-	for key, n := range m.Networks {
-		if !config.ServiceName.MatchString(key) || n.External || n.Name != f.name+"_"+key || (n.Driver != "" && n.Driver != "bridge") || len(n.Options) > 0 {
-			return p, fail("SETUP_NETWORK")
+	if env["POSTGRES_PASSWORD"] == "" || strings.EqualFold(env["POSTGRES_HOST_AUTH_METHOD"], "trust") {
+		return fail("SETUP_ENV")
+	}
+	for key := range env {
+		if strings.HasPrefix(key, "POSTGRES_") && strings.HasSuffix(key, "_FILE") {
+			return fail("SETUP_ENV")
 		}
+	}
+	return nil
+}
+
+func setupOptions(f setupFiles, m setupModel, archive string) (SetupPlan, error) {
+	p := SetupPlan{Folder: f.dir}
+	if err := checkSetupDeclarations(f, m); err != nil {
+		return p, err
 	}
 	reason := fail("SETUP_NO_SERVICE")
 	for name, raw := range m.Services {
@@ -384,6 +434,22 @@ func setupOptions(f setupFiles, m setupModel, archive string) (SetupPlan, error)
 	}
 	slices.SortFunc(p.Options, func(a, b SetupOption) int { return strings.Compare(a.Service, b.Service) })
 	return p, nil
+}
+
+func checkSetupDeclarations(f setupFiles, m setupModel) error {
+	// Compose can prepare resources before starting the requested service.
+	// Check every declaration for external/shared drivers, even on siblings.
+	for key, v := range m.Volumes {
+		if !config.ServiceName.MatchString(key) || v.External || v.Name != f.name+"_"+key || (v.Driver != "" && v.Driver != "local") || len(v.Options) > 0 {
+			return fail("SETUP_VOLUME")
+		}
+	}
+	for key, n := range m.Networks {
+		if !config.ServiceName.MatchString(key) || n.External || n.Name != f.name+"_"+key || (n.Driver != "" && n.Driver != "bridge") || len(n.Options) > 0 {
+			return fail("SETUP_NETWORK")
+		}
+	}
+	return nil
 }
 
 func (h Host) SetupPlan(ctx context.Context, s Selection, archive, app, digest string) (SetupPlan, error) {
@@ -521,41 +587,8 @@ func (h Host) SetupDatabase(ctx context.Context, s Selection, archive, app, dige
 			}
 		}
 	}
-	if !existing {
-		if err = os.Mkdir(f.dir, 0700); err != nil {
-			return zero, fail("SETUP_FOLDER")
-		}
-		if err = secure.Atomic(filepath.Join(f.dir, setupMarker), []byte(f.owner), 0600); err != nil {
-			return zero, err
-		}
-		if err = syncDirectory(h.Config.ProjectsRoot); err != nil {
-			return zero, err
-		}
-	}
-	if err = f.writeFiles(f.dir); err != nil {
+	if err = h.startDatabaseService(ctx, f, opt, archive, existing, false); err != nil {
 		return zero, err
-	}
-	actual, err := h.resolveSetup(ctx, f, f.dir, "--profile", "*")
-	if err != nil {
-		return zero, err
-	}
-	final, err := setupOption(f, actual, service, archive)
-	if err != nil || final.Token != token {
-		return zero, fail("SETUP_CHANGED")
-	}
-	// Reserve this project's volume before Compose can attach it, then verify
-	// its owner (Docker returns success even if a named volume already exists).
-	key := strings.TrimPrefix(opt.Volume, f.name+"_")
-	_, err = output(h.docker(ctx, "volume", "create", "--driver", "local", "--label", setupLabel+"="+f.owner, "--label", "com.docker.compose.project="+f.name, "--label", "com.docker.compose.volume="+key, opt.Volume), "", 4096)
-	if err != nil {
-		return zero, fail("SETUP_VOLUME")
-	}
-	if err = h.setupResources(ctx, f, actual, opt, true); err != nil {
-		return zero, err
-	}
-	args := append(f.args(f.dir), "up", "--detach", "--no-deps", "--no-build", "--no-recreate", "--pull", "missing", service)
-	if _, err = output(h.docker(ctx, args...), "", 128<<10); err != nil {
-		return zero, fail("SETUP_START")
 	}
 	wait, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
@@ -579,4 +612,47 @@ func (h Host) SetupDatabase(ctx context.Context, s Selection, archive, app, dige
 		case <-time.After(time.Second):
 		}
 	}
+}
+
+func (h Host) startDatabaseService(ctx context.Context, f setupFiles, opt SetupOption, binding string, existing, mongo bool) error {
+	var err error
+	if !existing {
+		if err = os.Mkdir(f.dir, 0700); err != nil {
+			return fail("SETUP_FOLDER")
+		}
+		if err = secure.Atomic(filepath.Join(f.dir, setupMarker), []byte(f.owner), 0600); err != nil {
+			return err
+		}
+		if err = syncDirectory(h.Config.ProjectsRoot); err != nil {
+			return err
+		}
+	}
+	if err = f.writeFiles(f.dir); err != nil {
+		return err
+	}
+	actual, err := h.resolveSetup(ctx, f, f.dir, "--profile", "*")
+	if err != nil {
+		return err
+	}
+	final, err := databaseServiceOption(f, actual, opt.Service, binding, mongo)
+	if err != nil || final.Token != opt.Token {
+		return fail("SETUP_CHANGED")
+	}
+	// Reserve this project's volume before Compose can attach it, then verify
+	// its owner (Docker returns success even if a named volume already exists).
+	key := strings.TrimPrefix(opt.Volume, f.name+"_")
+	_, err = output(h.docker(ctx, "volume", "create", "--driver", "local", "--label", setupLabel+"="+f.owner, "--label", "com.docker.compose.project="+f.name, "--label", "com.docker.compose.volume="+key, opt.Volume), "", 4096)
+	if err != nil {
+		return fail("SETUP_VOLUME")
+	}
+	if err = h.setupResources(ctx, f, actual, opt, true); err != nil {
+		return err
+	}
+	// For an image-only service Compose defaults to pulling missing images.
+	// An explicit pull policy must also govern the actual database creation.
+	args := append(f.args(f.dir), "up", "--detach", "--no-deps", "--no-build", "--no-recreate", opt.Service)
+	if _, err = output(h.docker(ctx, args...), "", 128<<10); err != nil {
+		return fail("SETUP_START")
+	}
+	return nil
 }

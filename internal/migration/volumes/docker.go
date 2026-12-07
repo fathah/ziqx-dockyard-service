@@ -80,6 +80,10 @@ func (e engine) runWorker(ctx context.Context, name, mode string, in io.Reader, 
 		return model.Fail("MIGRATION_VOLUME_IDENTITY")
 	}
 	mount := "type=volume,src=" + name + ",dst=/data,volume-nocopy"
+	return e.runMountedWorker(ctx, mount, mode, in, out, extra...)
+}
+
+func (e engine) runMountedWorker(ctx context.Context, mount, mode string, in io.Reader, out io.Writer, extra ...string) error {
 	args := []string{"run", "--rm", "--init", "--interactive", "--log-driver=none", "--network=none", "--read-only", "--security-opt=no-new-privileges", "--cap-drop=ALL", "--cap-add=DAC_OVERRIDE", "--pids-limit=32", "--memory=256m", "--cpus=0.5"}
 	if mode == "restore" {
 		args = append(args, "--cap-add=CHOWN", "--cap-add=FOWNER", "--cap-add=FSETID")
@@ -103,6 +107,8 @@ func (e engine) runWorker(ctx context.Context, name, mode string, in io.Reader, 
 			return model.Fail("MIGRATION_SOURCE_CHANGED")
 		case 42:
 			return model.Fail("MIGRATION_POSTGRES_PROTECTED")
+		case 47:
+			return model.Fail("MIGRATION_MONGO_PROTECTED")
 		case 43:
 			return model.Fail("MIGRATION_VOLUME_UNSUPPORTED")
 		case 44:

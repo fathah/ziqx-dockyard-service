@@ -108,6 +108,12 @@ def main(args):
         "db-setup-plan": ["-archive", "-service", "-digest"],
         "db-setup-apply": ["-archive", "-service", "-digest", "-db-service", "-approval"],
     }
+    db_ops["db-folder-config"] = ["-service", "-release"]
+    db_ops.update({op: ["-service", "-release", "-digest"] for op in
+                   ("db-folder-scan", "db-folder-export", "db-folder-stage", "db-folder-verify")})
+    mongo = ["-service", "-digest", "-db-service", "-database-hex", "-endpoint"]
+    db_ops.update({"db-mongo-catalog": ["-db-service"], "db-mongo-plan": mongo,
+                   "db-mongo-export": mongo + ["-approval"], "db-mongo-import": mongo + ["-approval"]})
     target_flags = ["-archive", "-endpoint", "-cluster", "-database-hex"]
     db_ops.update({"db-cut-" + op: [] for op in ("control", "status", "state", "bind", "freeze", "frozen", "promote", "refreeze", "reverse-target", "reopen", "plan", "apply", "check", "export", "project", "health")})
     db_ops["db-cut-target"] = target_flags
@@ -117,6 +123,7 @@ def main(args):
                   "browse-tables": ["-endpoint", "-digest"],
                   "browse-rows": ["-endpoint", "-digest", "-relation", "-offset", "-column-offset"]}
     browse_ops["browse-cell"] = browse_ops["browse-rows"] + ["-row-version"]
+    browse_ops.update({mode.replace("browse-", "browse-project-", 1): ["-project", *args] for mode, args in list(browse_ops.items())})
     browse_ops.update({"app-plan": ["-project"], "app-prepare": ["-project", "-approval"]})
     if mode not in volume_ops | db_ops.keys() | browse_ops.keys() | {"check", "setup", "fingerprint", "export", "stage", "verify"} or not all(
         re.fullmatch(r"[0-9a-f]{64}", v) for v in (pin, digest)

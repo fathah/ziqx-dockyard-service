@@ -55,13 +55,15 @@ put('/root/.ssh/authorized_keys',d['pubkey'].encode())
 for key in ('docker_binary','caddy_binary'):
     put(cfg[key],b'#!/bin/sh\\ntouch /fixture-data/workload-command\\nexit 1\\n',0o700)
 put('/fixture-data/application-volume',b'live volume')
-put('/docker/site/compose.yml',b'services: {web: {image: original}}\\n')
+put('/docker/site/compose.yml',b'services: {web: {image: original}}\\nconfigs: {lb: {file: ./haproxy.cfg}}\\nsecrets: {push: {file: ./firebase-admin.json}}\\n')
 put('/docker/site/.env',b'TOKEN=original\\r\\n')
 state = Path(cfg['state_dir'])/'state.db'
 db = sqlite3.connect(state)
 db.executescript('CREATE TABLE projects(id TEXT PRIMARY KEY,data BLOB); CREATE TABLE jobs(project_id TEXT,status TEXT); CREATE TABLE inventory(id INTEGER PRIMARY KEY, data BLOB NOT NULL);')
 if cfg['server_id']=='old':
     project = Path('/docker/site')
+    put(project/'haproxy.cfg', b'fixture config', 0o644)
+    put(project/'firebase-admin.json', b'fixture secret', 0o440)
     sha = lambda b: hashlib.sha256(b).hexdigest()
     main = (project/'.env').read_bytes()
     source = (project/'compose.yml').read_bytes()
@@ -187,8 +189,79 @@ class MigrationSSHTest(unittest.TestCase):
             self.assertEqual(volume_check.returncode, 0, volume_check.stdout + volume_check.stderr)
             self.assertIn("1 passed", volume_check.stdout)
 
+            self.check_folder_relay(hosts, native_peers, command)
             if PG_REHEARSAL:
                 self.check_database_relay(hosts, native_peers, command)
+
+    def check_folder_relay(self, hosts, peers, command):
+        src, dst = hosts["old"][0], hosts["new"][0]
+        project = "/docker/site"
+        run("docker", "exec", src, "python3", "-c", """
+import os
+from pathlib import Path
+p = Path('/docker/site')
+(p/'uploads/nested').mkdir(parents=True)
+(p/'uploads/nested/.hidden').write_bytes(bytes(range(256)))
+os.setxattr(p/'uploads/nested/.hidden',b'user.fixture',b'folder-test')
+os.link(p/'uploads/nested/.hidden', p/'second-link')
+os.symlink('uploads/nested/.hidden', p/'relative-link')
+""")
+        choice = ("old", "new", "site", "web")
+        cfg = json.loads(command("old", "db-folder-config", *choice, "release-a").stdout)
+        self.assertNotEqual(cfg["digest"],"folder","fixture must provide a reviewed active release")
+        config_args = (*choice, cfg["digest"])
+        command("new", "stage", *config_args, data=command("old", "export", *config_args).stdout)
+        args = (*choice, cfg["release"], cfg["digest"])
+        packet = command("old", "db-folder-export", *args).stdout
+        snapshot = command("old", "db-folder-scan", *args).stdout
+        self.assertNotEqual(command("new", "db-folder-stage", *args, data=packet[:len(packet)//2], check=False).returncode, 0)
+        preserved = json.loads(command("new", "db-folder-stage", *args, data=packet).stdout)
+        self.assertFalse(preserved["installed"])
+        self.assertEqual(preserved["reason"], "existing")
+        self.assertNotEqual(run("docker","exec",dst,"test","-e",project+"/firebase-admin.json",check=False).returncode,0)
+        run("docker", "exec", dst, "mv", project, "/docker/fixture-original")
+        installed = json.loads(command("new", "db-folder-stage", *args, data=packet).stdout)
+        self.assertTrue(installed["installed"])
+        self.assertEqual(installed["project_path"], project)
+        self.assertEqual(installed["backup"], preserved["backup"])
+        for root in (project, installed["backup"]):
+            run("docker", "exec", dst, "python3", "-c", """
+import os,sys
+from pathlib import Path
+p=Path(sys.argv[1])
+assert (p/'uploads/nested/.hidden').read_bytes()==bytes(range(256))
+assert os.getxattr(p/'uploads/nested/.hidden',b'user.fixture')==b'folder-test'
+assert os.path.samefile(p/'second-link',p/'uploads/nested/.hidden')
+assert os.readlink(p/'relative-link')=='uploads/nested/.hidden'
+assert (p/'firebase-admin.json').read_text()=='fixture secret' and (p/'haproxy.cfg').is_file()
+assert (p/'haproxy.cfg').stat().st_mode & 0o777 == 0o644
+assert (p/'firebase-admin.json').stat().st_mode & 0o777 == 0o440
+""",root)
+        native = sp.run(["cargo","test","--locked","--manifest-path",str(ROOT/"desktop/src-tauri/Cargo.toml"),
+                         "migration_prepare::folder::tests::pinned_folder_relay","--","--ignored","--exact"],
+                        env=dict(os.environ, DOCKYARD_TEST_MIGRATION_PEERS=json.dumps(peers)), capture_output=True,text=True,timeout=300)
+        self.assertEqual(native.returncode,0,native.stdout+native.stderr)
+        self.assertIn("1 passed", native.stdout)
+        verified = json.loads(command("new", "db-folder-verify", *args, data=snapshot).stdout)
+        self.assertTrue(verified["installed"])
+        run("docker", "exec", dst, "truncate", "-s", "3", installed["backup"]+"/uploads/nested/.hidden")
+        self.assertIn(b"MIGRATION_VERIFY_FAILED", command("new","db-folder-verify",*args,data=snapshot,check=False).stderr)
+        run("docker", "exec", dst, "mv", project, "/docker/fixture-restored")
+        # An external Compose reference can prevent a reviewed database setup.
+        # It must still be possible to copy the complete project directory.
+        compose = project + "/compose.yml"
+        run("docker","exec",src,"cp",compose,"/tmp/fixture-original-compose")
+        run("docker","exec",src,"python3","-c",
+            "import sys;open(sys.argv[1],'a').write(\"\\ninclude: ['${CONFIG_PATH}']\\n\")",compose)
+        raw = json.loads(command("old","db-folder-config",*choice,"release-a").stdout)
+        self.assertEqual((raw["digest"], raw["files"]),("folder",[]))
+        raw_args = (*choice, "release-a", "folder")
+        copied = json.loads(command("new","db-folder-stage",*raw_args,data=command("old","db-folder-export",*raw_args).stdout).stdout)
+        self.assertTrue(copied["installed"])
+        self.assertEqual(run("docker","exec",dst,"cat",compose).stdout,run("docker","exec",src,"cat",compose).stdout)
+        run("docker","exec",src,"mv","/tmp/fixture-original-compose",compose)
+        run("docker","exec",dst,"mv",project,"/docker/fixture-raw")
+        run("docker", "exec", dst, "mv", "/docker/fixture-original", project)
 
     def check_database_relay(self, hosts, peers, command):
         # Real, independently initialized PostgreSQL clusters. The destination

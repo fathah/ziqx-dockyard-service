@@ -46,7 +46,6 @@ export default function MigrationDatabases({
   setBusy: (text: string) => void;
   openSettings: () => void;
 }) {
-  const [group, setGroup] = useState<api.DatabaseGroup>("project");
   const [manual, setManual] = useState(false);
   const [sources, setSources] = useState<api.DatabaseEndpoint[]>([]);
   const [endpoint, setEndpoint] = useState("");
@@ -128,16 +127,13 @@ export default function MigrationDatabases({
     const fresh = await api.inspectDatabases(selection, "catalog", id);
     if (mounted.current) setCatalog(fresh);
   }
-  async function browse(next: api.DatabaseGroup) {
-    setGroup(next);
+  async function browse() {
     setManual(true);
     setChoice(null);
     setEndpoint("");
     setCatalog(null);
     setSources([]);
-    const items = (await api.inspectDatabases(selection, "sources")).filter(
-      (s) => (next === "shared" ? s.kind === "host" : s.kind === "docker"),
-    );
+    const items = await api.inspectDatabases(selection, "sources");
     if (!mounted.current) return;
     setSources(items);
     if (items.length === 1) await openCatalog(items[0].id);
@@ -145,7 +141,7 @@ export default function MigrationDatabases({
   function find() {
     void run("Finding the source database…", async () => {
       startOver();
-      const result = await api.detectDatabase(selection, service, group);
+      const result = await api.detectDatabase(selection, service);
       if (!mounted.current) return;
       if (result.choice) {
         setChoice(result.choice);
@@ -158,14 +154,14 @@ export default function MigrationDatabases({
               ? "The app’s connection settings did not identify an available source. Check its database location below."
               : "Choose the database your app uses. Dockyard could not identify a unique match.",
         );
-        await browse(group);
+        await browse();
       }
     });
   }
-  function manualSource(next = group) {
+  function manualSource() {
     void run("Loading source databases…", async () => {
       startOver();
-      await browse(next);
+      await browse();
     });
   }
   async function importDump(
@@ -354,33 +350,8 @@ export default function MigrationDatabases({
 
           {manual && (
             <div className="migration-db-stage">
-              <div
-                role="group"
-                aria-label="Where the source database runs"
-                className="migration-db-steps"
-              >
-                {(["project", "shared"] as const).map((g) => (
-                  <button
-                    type="button"
-                    key={g}
-                    disabled={blocked}
-                    aria-pressed={group === g}
-                    onClick={() => manualSource(g)}
-                  >
-                    {g === "project"
-                      ? "Project’s Compose database"
-                      : "Shared VPS PostgreSQL"}
-                  </button>
-                ))}
-              </div>
               {note && <p role="status">{note}</p>}
-              {!busy && !sources.length && (
-                <p>
-                  {group === "project"
-                    ? "No PostgreSQL container was found in this project. Choose Shared VPS PostgreSQL if the app uses the server’s database."
-                    : "No shared PostgreSQL instance was found on this VPS."}
-                </p>
-              )}
+              {!busy && !sources.length && <p>No running PostgreSQL instance is linked to this project.</p>}
               {sources.length > 1 && (
                 <MigrationSearchSelect
                   label="Source instance"

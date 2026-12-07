@@ -54,7 +54,24 @@ export const migrationPreflight = (project: string, destinationId: string) =>
   invoke<MigrationPreflight>("migration_preflight", { project, destinationId });
 export type MigratorSide = "source" | "destination";
 export type MigratorStatus = { server: string; state: "ready" | "setup_required" };
+export type FolderReceipt = { backup: string; project_path: string; installed: boolean; reason?: string; bytes: number; entries: number; digest: string };
+export type MongoCatalog = { service: string; databases: string[] };
+export type MongoResult = { service: string; database: string; documents: number; collections: number; indexes: number; digest: string };
+type CopyProgress = { phase: string; bytes: number };
+export const mongoCatalog = (selection: DatabaseSelection, mongo: string) =>
+  invoke<MongoCatalog>("migration_mongo_catalog", { ...selection, mongo });
+export function copyMongo(selection: DatabaseSelection, mongo: string, sourceDb: string, targetDb: string, receipt: MigrationReceipt, report: (p: CopyProgress) => void) {
+  const onProgress = new Channel<CopyProgress>();
+  onProgress.onmessage = report;
+  return invoke<MongoResult>("migration_mongo_copy", { ...selection, mongo, sourceDb, targetDb, digest:receipt.digest, service:receipt.service, onProgress });
+}
+export function copyProjectFolder(selection: VolumeSelection, verifyOnly: boolean, report: (p: CopyProgress) => void) {
+  const onProgress = new Channel<CopyProgress>();
+  onProgress.onmessage = report;
+  return invoke<MigrationReceipt>("migration_folder_copy", { ...selection, verifyOnly, onProgress });
+}
 export type MigrationReceipt = {
+  folder_copy?: FolderReceipt;
   source: string; destination: string; project: string; service: string;
   release: string; digest: string; files: string[];
 };
@@ -92,11 +109,10 @@ export const reviewDatabaseSetup = (selection: DatabaseSelection, dump: string, 
 export const startDestinationDatabase = (selection: DatabaseSelection, dump: string, service: string, digest: string, approval: string) =>
   invoke<DatabaseTarget>("migration_database_setup", { ...selection, dump, service, digest, approval });
 export type SourceDatabase = { name: string; token: string };
-export type DatabaseGroup = "project" | "shared";
 export type DatabaseChoice = { endpoint: string; instance: string; database: string; token: string };
-export const detectDatabase = (selection: DatabaseSelection, service: string, group: DatabaseGroup) =>
+export const detectDatabase = (selection: DatabaseSelection, service: string) =>
   invoke<{ choice: DatabaseChoice | null; basis: "settings" | "jev" | "uncertain" | "no_candidates" | "settings_unmatched" | "jev_key_missing" }>(
-    "migration_database_detect", { ...selection, service, group });
+    "migration_database_detect", { ...selection, service });
 export type DatabaseCatalog = { databases: SourceDatabase[]; recovery: boolean };
 type DatabaseContents = { tables: number; rows: number; large_objects: number; large_bytes: number; data_hash: string };
 export type DatabaseDump = DatabaseContents & {
@@ -135,13 +151,14 @@ type BrowserViews = { instances: DatabaseEndpoint[]; catalog: DatabaseCatalog; t
 export const browserHelper = (serverAccount: string, install = false) => invoke<MigratorStatus>("database_browser_helper", { serverAccount, install });
 export type AppPreparation = {
   folder: string; present: string[]; missing: string[];
-  options: { service: string; image: string; token: string }[];
+  options: { service: string; image: string; token: string; project_env?: boolean }[];
+  blocked?: Record<string, "image" | "environment" | "compose" | "storage">;
   prepared: string;
 };
 export const prepareAppContainer = (serverAccount: string, project: string, approval: string | null = null) =>
   invoke<AppPreparation>("migration_prepare_app", { serverAccount, project, approval });
-export const browseDatabase = <V extends keyof BrowserViews>(serverAccount: string, view: V, endpoint = "", token = "", relation = 0, offset = 0, columnOffset = 0, rowVersion = "") =>
-  invoke<BrowserViews[V]>("database_browse", { serverAccount, view, endpoint, token, relation, offset, columnOffset, rowVersion });
+export const browseDatabase = <V extends keyof BrowserViews>(serverAccount: string, project: string, view: V, endpoint = "", token = "", relation = 0, offset = 0, columnOffset = 0, rowVersion = "") =>
+  invoke<BrowserViews[V]>("database_browse", { serverAccount, project, view, endpoint, token, relation, offset, columnOffset, rowVersion });
 
 export const read = <T>(read: Read) => invoke<T>("read_api", { read });
 export type DomainHTTPSCheck = {

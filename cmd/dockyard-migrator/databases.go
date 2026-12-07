@@ -32,6 +32,13 @@ func (q preparation) databaseOperation(c config.Config, in io.Reader, out io.Wri
 		cancelRead := context.AfterFunc(ctx, func() { _ = closer.Close() })
 		defer cancelRead()
 	}
+	if view, ok := strings.CutPrefix(q.operation, "browse-project-"); ok {
+		host, err = host.ForProject(ctx, q.Project)
+		if err != nil {
+			return err
+		}
+		q.operation = "browse-" + view
+	}
 	var result any
 	if strings.HasPrefix(q.operation, "db-cut-") {
 		switch q.operation {
@@ -52,6 +59,43 @@ func (q preparation) databaseOperation(c config.Config, in io.Reader, out io.Wri
 		}
 	}
 	switch q.operation {
+	case "db-folder-config":
+		result, err = host.FolderConfiguration(q.Selection, q.release)
+	case "db-folder-scan":
+		result, err = host.FolderScan(ctx, q.Selection, q.release, q.digest)
+	case "db-folder-verify":
+		var snap pgcopy.FolderSnapshot
+		if err = json.NewDecoder(io.LimitReader(in, 16384)).Decode(&snap); err == nil {
+			result, err = host.FolderVerify(ctx, q.Selection, q.release, q.digest, snap)
+		}
+	case "db-folder-export":
+		return host.FolderExport(ctx, q.Selection, q.release, q.digest, out)
+	case "db-folder-stage":
+		result, err = host.FolderReceive(ctx, q.Selection, q.release, q.digest, in)
+	case "db-mongo-catalog":
+		result, err = host.MongoCatalog(ctx, s, q.dbService)
+	case "db-mongo-plan", "db-mongo-export", "db-mongo-import":
+		sourceName, e := pgcopy.DecodeName(q.databaseHex)
+		if e != nil {
+			return e
+		}
+		targetName, e := pgcopy.DecodeName(q.endpoint)
+		if e != nil {
+			return e
+		}
+		request := pgcopy.MongoRequest{Selection: q.Selection, Digest: q.digest, Mongo: q.dbService, SourceDB: sourceName, TargetDB: targetName}
+		switch q.operation {
+		case "db-mongo-export":
+			return host.MongoExport(ctx, request, q.approval, out)
+		case "db-mongo-plan":
+			o, e := pgcopy.ReadMongoOrigin(in)
+			if e != nil {
+				return e
+			}
+			result, err = host.MongoPlan(ctx, request, o)
+		case "db-mongo-import":
+			result, err = host.MongoImport(ctx, request, q.approval, in)
+		}
 	case "app-plan":
 		result, err = host.PrepareApp(ctx, q.Project, "")
 	case "app-prepare":

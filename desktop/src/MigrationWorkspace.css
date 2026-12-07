@@ -90,7 +90,8 @@
   color: var(--ink);
 }
 .migration-workspace select,
-.migration-workspace input:not([type="radio"]) {
+.migration-workspace input:not([type="radio"]),
+.db-browser .migration-search input {
   min-height: 34px;
   width: 100%;
   min-width: 0;
@@ -120,7 +121,8 @@
   pointer-events: none;
   color: #606875;
 }
-.migration-workspace .migration-search input {
+.migration-workspace .migration-search input,
+.db-browser .migration-search input {
   padding-right: 32px;
 }
 .migration-search-menu {

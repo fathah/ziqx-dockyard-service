@@ -4,14 +4,14 @@ A Tauri 2 desktop control room with a Rust API client and a bundled React interf
 
 ## Run on this Mac
 
-Desktop bundles the VPS service version recorded in [`VERSION`](../VERSION) and its standalone migration helper. **Server details → Migration** can install and check that helper on either saved VPS.
+Desktop bundles the VPS service version recorded in [`VERSION`](../VERSION) and its standalone migration helper. **Project → Migrate** can install and check that helper on either saved VPS.
 
 Use **Services → Pull & update → Seamless updates** for a stateless frontend or API with a Compose healthcheck. Dockyard keeps its replica count, checks all replacements and switches traffic before retiring the old group. Other services keep running. An internal API without a direct domain needs the opt-in [HAProxy integration](../docs/HAPROXY_UPDATES.md). Server updates are installed separately through **Server details → Updates** and leave application containers running.
 
-The local Apple Silicon build is **Desktop 0.1.33** with **backend 0.7.53**. To open that build, run this command from the repository root.
+The local Apple Silicon build is **Desktop 0.1.34** with **backend 0.7.54**. To open that build, run this command from the repository root.
 
 ```sh
-open desktop/releases/dockyard-0.1.33/Dockyard.app
+open desktop/releases/dockyard-0.1.34/Dockyard.app
 ```
 
 Quit any previously opened Dockyard instance first so the single-instance guard does not bring an older build to the foreground. This local artifact uses an ad-hoc signature; it is not notarized for distribution.
@@ -35,22 +35,22 @@ For development: `npm run desktop:dev`. For a browser-only visual preview: `npm 
 
 ## Manage multiple servers
 
-Open **Server details → Manage Servers → Add server** for a new Ubuntu 22.04 or 24.04 x86-64 VPS. Enter its IP and SSH port (normally 22). An optional connection name identifies it in the picker. Verify the SSH fingerprint, enter the root password in the Mac prompt, and review the installation. Dockyard makes the new VPS available in Migration after verifying its API connection. Your current server stays active. Open **Migration → Destination server** to select the new VPS.
+Open **Server details → Manage Servers → Add server** for a new Ubuntu 22.04 or 24.04 x86-64 VPS. Enter its IP and SSH port (normally 22). An optional connection name identifies it in the picker. Verify the SSH fingerprint, enter the root password in the Mac prompt, and review the installation. Dockyard makes the new VPS available in Migration after verifying its API connection. Your current server stays active. Open a project’s **Migrate** tab to select the new VPS.
 
 If setup is interrupted, reopen **Manage Servers** and choose **Resume setup** beside that VPS. For a server already running Dockyard, use **Import enrollment file**. Each saved server has its own credentials, pending requests and tracked jobs in macOS Keychain.
 
 Use the **Server** picker above the workspace navigation to switch servers. Dockyard verifies the selected connection before switching. Accepted jobs continue on the VPS that owns them. From the lock screen, **Switch server** lets you choose another enrollment if the current VPS is unreachable.
 
-## Stage a service on another server
+## Copy a project to another server
 
 From **Projects**, open a running Compose project and select **Migrate**. The tab uses that project's active release and suggests the destination when exactly one other saved server is available. Choose **Check servers and continue** to open the app files, database, and volume controls. The source server continues serving traffic while you prepare the copy.
 
-1. Switch to the source server and open **Server details → Migration**. Choose the running project and another saved VPS as the destination.
+1. Switch to the source server, open the project’s **Migrate** tab, and choose another saved VPS as the destination.
 2. Select **Check both servers**. Use **Set up migrator** wherever setup is required. Desktop verifies the enrolled SSH host key, Dockyard certificate, server identity and helper checksum. Each server needs a pinned SSH enrollment, root SSH access, Python 3, and a server-wide key with `compose.admin`, `deploy.read` and `deploy.environment`. The bundled executable targets Linux x86-64. Setup installs only the helper and runs its readiness check.
-3. Choose **Continue to migration → App files**, then select the application service from the project’s Compose file. Choose **Copy and verify files** and review the source and destination in the native confirmation. For a multi-service project, the copy includes the shared Compose and environment files. Active release inputs, any independently deployed service revision, editable project files and saved draft inputs are preserved separately. Secret contents travel over the two pinned SSH connections through native memory. Desktop displays a receipt with filenames and a SHA-256 fingerprint.
-4. Use **Verify staged files** to compare the current source against the files read back from the destination, including after reopening Desktop. Repeating a copy reuses a matching verified snapshot. A new source configuration gets a new snapshot. Missing, unreadable or unsupported required environment references block verification.
+3. Choose **App files → Copy project folder**. One transfer copies the whole Compose project, including dotfiles, nested uploads, project-local configuration and secrets. Dockyard checks the file tree before and after transfer and reads back the destination backup. Source changes during the transfer require a retry.
+4. Read the destination path in the receipt, usually `/docker/<project-folder>`. A fresh working copy uses the destination’s own Dockyard metadata and the verified active configuration when available. The exact source tree is available under `<state_dir>/migration-project-folders/<fingerprint>/contents`, including the source’s management history. If the destination folder already exists, the incoming copy is saved separately. **Verify folder backup** compares it with the current source.
 
-The default staging folder is `/var/lib/dockyard/migration-staging/<fingerprint>/`. A custom `state_dir` replaces `/var/lib/dockyard`. Expand **App files → Verified files and checksum** to find this copy. Once destination setup installs the Compose folder, the next inventory scan lists it by folder name under **Projects → Existing Compose**. The server scans every five minutes.
+The destination inventory discovers a new project folder on its next scan. Named Docker volumes, databases and files mounted from outside the project need their own migration step. Symlinks retain their target paths. Check external paths on the destination before starting the project.
 
 ### Copy a service's Docker volumes
 
@@ -63,10 +63,14 @@ Verification covers file contents, names, permissions, numeric ownership, modifi
 
 **Project checks → Check project** shows the project-wide mount inventory and known destination conflicts on agents with migration preflight support. Configuration staging uses the independent helper and works without updating the running agent.
 
+## Copy a MongoDB database
+
+In **Project → Migrate → Database**, choose the project’s MongoDB service and source database, then **Copy MongoDB**. Dockyard can start the project’s MongoDB service on a fresh destination. It restores into a temporary database and verifies documents, collection options, views and indexes before publishing. Both servers need the same MongoDB major version. Use a fresh database name when the destination already has different data. For the final transfer, pause source writers, including workers and scheduled jobs, and enable destination writers after verification.
+
 ## Copy a project database
 
-1. Open the project's **Migrate** tab, choose the destination, check the two migrators, then open **Database**. You can also search for any running Compose project from **Server details → Migration**.
-2. Select **Find my database**. Dockyard checks the active app service’s connection settings on your Mac. When it needs a suggestion, TypeSafe Jev compares project and catalog names using an API key saved in Keychain. Review the proposed database, or use **Choose manually** to search. The project list includes its active Compose PostgreSQL services. **Shared VPS PostgreSQL** opens the old server’s core database catalog.
+1. Open the project's **Migrate** tab, choose the destination, check the two migrators, then open **Database**.
+2. Select **Find my database**. Dockyard checks the active app service’s connection settings on your Mac. When it needs a suggestion, TypeSafe Jev compares project and catalog names using an API key saved in Keychain. Review the proposed database, or use **Choose manually** to search. The list includes this project’s running PostgreSQL containers. When its app points to local shared PostgreSQL, it also includes the configured logical database.
 3. Select **Copy database to** the destination. Dockyard takes a consistent source dump, checks the saved archive, finds the project’s PostgreSQL service and imports after you review the native restore confirmation. An empty snapshot pauses for review. When several destination services are eligible, choose the one the app uses.
 4. On a fresh destination, choose **Review destination setup**. Review the project folder, PostgreSQL image and named data volume. Choose **Set up destination database** and confirm on your Mac. Dockyard copies the active Compose and environment files into the destination project folder (by default `/docker/<project-folder>`), starts the selected service and checks its cluster and storage. Confirm the import to use the snapshot already on that server. Existing project folders and storage with a different identity require review.
 5. Desktop shows **Database copied and verified** after the destination passes verification. The destination service must be running with persistent storage and a new or empty database. If the service is not ready yet, the snapshot remains available on the destination. **Saved snapshots → Use a saved snapshot** resumes a copy after reopening Desktop.
@@ -89,7 +93,7 @@ Desktop checks a fresh source snapshot after commit and makes a second pass if i
 
 ## Browse database tables and rows
 
-Open **Server details → Databases** on the active server and use **Set up migrator** if prompted. Select the local PostgreSQL instance and logical database, then filter the schema-qualified table list and select a table. The browser reads 50 rows at a time. Primary keys are marked in the column headings. Select a cell to inspect its value, including long values in text pages. Wide tables provide additional column pages. Refresh rows to see newer commits. Each page uses a short read-only transaction and is cleared when you leave the tab, switch servers or lock Desktop.
+Open **Projects → your project → Databases** on the active server and use **Set up migrator** if prompted. Select a linked PostgreSQL instance and logical database, then filter the schema-qualified table list and select a table. The browser reads 50 rows at a time. Primary keys are marked in the column headings. Select a cell to inspect its value, including long values in text pages. Wide tables provide additional column pages. Refresh rows to see newer commits. Each page uses a short read-only transaction and is cleared when you leave the tab, switch servers or lock Desktop.
 
 ## Connect service domains and repair readiness checks
 

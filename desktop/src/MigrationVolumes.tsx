@@ -3,6 +3,7 @@ import Button from "./Button";
 import * as api from "./api";
 
 const exclusions: Record<string, string> = {
+  mongo: "Use Copy MongoDB for this database volume",
   postgres: "Protected PostgreSQL data",
   shared: "Shared with another service, container, or mount",
   external_or_custom: "External volume, custom storage, or volume subpath",

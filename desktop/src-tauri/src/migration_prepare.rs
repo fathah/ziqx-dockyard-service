@@ -86,6 +86,19 @@ fn error_message(code: &str) -> &'static str {
     // SSH and the shell may print a warning before the helper's final code.
     // Only translate known codes. Remote stderr can contain private values.
     match code.trim().lines().last().unwrap_or("").trim() {
+        "MIGRATION_FOLDER_MISSING" => "This version of the project folder has no verified backup on the destination. Choose Copy project folder.",
+        "MIGRATION_MONGO_PROTECTED" => "This folder contains MongoDB database files. Copy the database with Copy MongoDB. A live data directory needs a database-aware backup.",
+        "MIGRATION_FOLDER_INSTALL" => "The verified folder backup is on the destination. Check the Projects folder permissions and available storage before retrying.",
+        "MIGRATION_DB_MONGO_SERVICE" | "MIGRATION_DB_MONGO_SELECTION" => "Select a running MongoDB service and application database belonging to this project.",
+        "MIGRATION_DB_MONGO_CONNECT" => "Check that this MongoDB container is ready, accepts local connections, and includes mongosh. For authenticated instances, check the container's MongoDB root credentials.",
+        "MIGRATION_DB_MONGO_VERSION" => "Use the same MongoDB major version on both servers.",
+        "MIGRATION_DB_MONGO_DUMP" | "MIGRATION_DB_MONGO_RESTORE" => "Check mongodump and mongorestore in the selected containers, their credentials, and free space on the destination.",
+        "MIGRATION_DB_MONGO_VERIFY" => "The archive, documents, or indexes failed verification. Pause writers and retry the copy.",
+        "MIGRATION_DB_MONGO_SCHEMA" => "This database contains a system, encrypted, or time-series collection requiring a dedicated MongoDB backup procedure.",
+        "MIGRATION_DB_MONGO_CHANGED" => "The project, database or destination changed. Pause database writers and retry with the current release.",
+        "MIGRATION_DB_MONGO_CONFLICT" => "The destination database already contains different data. Choose a fresh destination database name in Copy options.",
+        "MIGRATION_DB_MONGO_CONFIG" => "Prepare the project’s MongoDB container with its own /data/db volume and verify its initialization settings.",
+        "MIGRATION_DB_MONGO_WAIT" => "MongoDB is initializing. Wait for the database service to finish starting, then retry.",
         "MIGRATION_HOST_UNSUPPORTED" => "The bundled migrator requires a Linux x86-64 server and root SSH.",
         "MIGRATION_HOST_UNSAFE" | "MIGRATION_STAGE_UNSAFE" => "The helper or staging directory has unsafe ownership, links, or permissions.",
         "MIGRATION_IDENTITY" => "The remote Dockyard identity does not match the selected enrollment.",
@@ -109,8 +122,8 @@ fn error_message(code: &str) -> &'static str {
         "MIGRATION_STAGE_MISSING" => "This source snapshot has no verified copy on the destination. Use Copy and verify.",
         "MIGRATION_VERIFY_FAILED" => "The staged contents failed verification. Check the destination’s private staging directory.",
         "MIGRATION_VOLUME_IDENTITY" => "Volume ownership or the selected service changed. Inspect its volumes again.",
-        "MIGRATION_POSTGRES_PROTECTED" => "The volume contains PostgreSQL data. It needs a database-aware migration.",
-        "MIGRATION_VOLUME_UNSUPPORTED" => "This volume contains inaccessible files, special files, links outside the volume, or unsupported metadata.",
+        "MIGRATION_POSTGRES_PROTECTED" => "PostgreSQL data files were found. Open this project’s Database step to take a consistent database copy.",
+        "MIGRATION_VOLUME_UNSUPPORTED" => "Dockyard could not preserve part of this file tree. Check for nested mounts, special files, hard links outside the directory, or unsupported filesystem metadata.",
         "MIGRATION_VOLUME_SPACE" => "The destination has insufficient available disk space or inodes for a safe copy.",
         "MIGRATION_VOLUME_WORKER_FAILED" => "The isolated volume worker failed. Check Docker, available resources, and access to the pinned Docker Official Image, then retry.",
         "MIGRATION_VOLUME_ATTACHED" => "The destination staging volume is attached to a container. Its contents cannot be verified as an isolated copy.",
@@ -171,7 +184,8 @@ fn error_message(code: &str) -> &'static str {
         "MIGRATION_DB_SETUP_COMPOSE_CLI" => "The Docker Compose plugin on this server does not support the configuration check. Update the plugin and retry this review.",
         "MIGRATION_DB_SETUP_RENDER" => "Docker Compose could not load the copied project on this server. Check that the destination Compose plugin supports the active configuration.",
         "MIGRATION_DB_SETUP_IMAGE" => "The PostgreSQL image in the copied Compose file differs from the active release. Verify the project’s image and environment in App files.",
-        "MIGRATION_DB_SETUP_SERVICE" => "This PostgreSQL service has custom startup or host access settings. Prepare it on the destination and choose Check destination again.",
+        "MIGRATION_DB_SETUP_SERVICE" => "Automatic setup cannot reproduce one of this PostgreSQL service’s Compose settings. Review the database service definition, or prepare it on the destination and choose Check destination again.",
+        "MIGRATION_DB_SETUP_PULL_POLICY" => "The database’s pull_policy needs a published PostgreSQL image. Check its image and pull_policy in the project’s Compose file.",
         "MIGRATION_DB_SETUP_ENV" => "The PostgreSQL credentials or initialization settings could not be matched to the active release. Check the database service’s environment in the project Compose file.",
         "MIGRATION_DB_SETUP_VOLUME" => "Automatic setup needs a project-owned local named volume mounted at the PostgreSQL data directory. Review the project’s Compose storage.",
         "MIGRATION_DB_SETUP_NETWORK" => "Automatic setup requires a private project-owned Docker network. Review the project’s Compose networks.",
@@ -202,12 +216,16 @@ fn error_message(code: &str) -> &'static str {
     }
 }
 
-#[path = "migration_cutover.rs"]
-pub mod cutover;
 #[path = "migration_app.rs"]
 pub mod app_container;
+#[path = "migration_cutover.rs"]
+pub mod cutover;
 #[path = "migration_databases.rs"]
 pub mod databases;
+#[path = "migration_folder.rs"]
+mod folder;
+#[path = "migration_mongo.rs"]
+pub mod mongo;
 #[path = "migration_stream.rs"]
 mod stream;
 #[path = "migration_volumes.rs"]
@@ -386,11 +404,20 @@ pub struct Receipt {
 }
 
 fn receipt(bytes: &[u8], selection: &[&str; 4], release: &str) -> Result<Receipt, String> {
+    read_receipt(bytes, selection, release, false)
+}
+fn read_receipt(
+    bytes: &[u8],
+    selection: &[&str; 4],
+    release: &str,
+    whole: bool,
+) -> Result<Receipt, String> {
     let r: Receipt = serde_json::from_slice(bytes).map_err(|_| "Invalid verification receipt.")?;
+    let folder_only = whole && r.digest == "folder" && r.files.is_empty();
     if [&r.source, &r.destination, &r.project, &r.service].map(String::as_str) != *selection
-        || !hex_digest(&r.digest)
+        || !(hex_digest(&r.digest) || folder_only)
         || r.release != release
-        || r.files.is_empty()
+        || (r.files.is_empty() && !folder_only)
         || r.files.len() > 192
         || !r.files.windows(2).all(|p| p[0] < p[1])
         || r.files.iter().any(|f| {
@@ -409,6 +436,13 @@ fn receipt(bytes: &[u8], selection: &[&str; 4], release: &str) -> Result<Receipt
     Ok(r)
 }
 
+#[derive(Serialize)]
+pub struct PreparationResult {
+    #[serde(flatten)]
+    configuration: Receipt,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    folder_copy: Option<folder::FolderReceipt>,
+}
 #[tauri::command]
 pub async fn migration_prepare(
     app: AppHandle,
@@ -419,7 +453,57 @@ pub async fn migration_prepare(
     service: String,
     release: String,
     verify_only: bool,
-) -> Result<Receipt, String> {
+) -> Result<PreparationResult, String> {
+    prepare_project(
+        app,
+        c,
+        server_account,
+        destination_id,
+        project,
+        service,
+        release,
+        verify_only,
+        None,
+    )
+    .await
+}
+#[tauri::command]
+pub async fn migration_folder_copy(
+    app: AppHandle,
+    c: State<'_, Control>,
+    server_account: String,
+    destination_id: String,
+    project: String,
+    service: String,
+    release: String,
+    verify_only: bool,
+    on_progress: tauri::ipc::Channel<mongo::Progress>,
+) -> Result<PreparationResult, String> {
+    prepare_project(
+        app,
+        c,
+        server_account,
+        destination_id,
+        project,
+        service,
+        release,
+        verify_only,
+        Some(on_progress),
+    )
+    .await
+}
+#[allow(clippy::too_many_arguments)]
+async fn prepare_project(
+    app: AppHandle,
+    c: State<'_, Control>,
+    server_account: String,
+    destination_id: String,
+    project: String,
+    service: String,
+    release: String,
+    verify_only: bool,
+    on_progress: Option<tauri::ipc::Channel<mongo::Progress>>,
+) -> Result<PreparationResult, String> {
     if !protocol::id(&project) || !protocol::service_name(&service) || !protocol::token(&release) {
         return Err("Select a managed service and active release.".into());
     }
@@ -436,22 +520,25 @@ pub async fn migration_prepare(
             }
         }
 
+        let whole = on_progress.is_some();
         let fingerprint = || {
-            let output = remote(&source, &from, "fingerprint", &selection, None, 128 << 10, &lease)?;
-            receipt(&output, &selection, &release)
+            let mut args=selection.to_vec();
+            let op=if whole {args.push(&release);"db-folder-config"}else{"fingerprint"};
+            let output = remote(&source, &from, op, &args, None, 128 << 10, &lease)?;
+            read_receipt(&output, &selection, &release,whole)
         };
         let expected = fingerprint()?;
         let mut args = selection.to_vec();
         args.push(&expected.digest);
         if !verify_only {
-            let description = format!(
+            let description = if whole { format!("Copy the entire project folder for {project} from {} to {} ({})? This includes hidden files and credentials. An existing project folder is preserved. Docker volumes have a separate copy step.", from.name,to.name,to.identity()?.server_ip) } else {format!(
                 "Copy {} configuration files for {project} / {service} from {} to {} ({}). {}",
                 expected.files.len(), from.id, to.id, to.identity()?.server_ip,
                 "The copy includes shared project environments and any saved draft. Traffic stays on the source."
-            );
+            )};
             let approved = native::with_prompt(|| {
                 rfd::MessageDialog::new()
-                    .set_title("Copy service configuration")
+                    .set_title(if whole { "Copy project folder" } else { "Copy service configuration" })
                     .set_description(description)
                     .set_buttons(rfd::MessageButtons::OkCancel)
                     .show()
@@ -459,20 +546,27 @@ pub async fn migration_prepare(
             if !approved {
                 return Err("Copy cancelled.".into());
             }
-            native::authenticate_reason(&format!("Copy environment files for {service} to {}", to.id))?;
-            let pack = remote(&source, &from, "export", &args, None, MAX_WIRE, &lease)?;
-            let stored = remote(&dest, &to, "stage", &args, Some(&pack), 128 << 10, &lease)?;
-            if receipt(&stored, &selection, &release)? != expected {
-                return Err("The stored configuration did not match the source.".into());
+            native::authenticate_reason(&format!("Copy files for {project} to {}", to.name))?;
+            if !expected.files.is_empty() {
+                let pack = remote(&source, &from, "export", &args, None, MAX_WIRE, &lease)?;
+                let stored = remote(&dest, &to, "stage", &args, Some(&pack), 128 << 10, &lease)?;
+                if receipt(&stored, &selection, &release)? != expected {
+                    return Err("The stored configuration did not match the source.".into());
+                }
             }
         }
 
-        let verified = remote(&dest, &to, "verify", &args, None, 128 << 10, &lease)?;
-        if receipt(&verified, &selection, &release)? != expected || fingerprint()? != expected {
-            return Err("The source or staged configuration changed during verification. Run verification again.".into());
+        if !expected.files.is_empty() {
+            let verified = remote(&dest, &to, "verify", &args, None, 128 << 10, &lease)?;
+            if receipt(&verified, &selection, &release)? != expected || fingerprint()? != expected {
+                return Err("The source or staged configuration changed during verification. Run verification again.".into());
+            }
         }
         lease.check()?;
-        Ok(expected)
+        let folder_copy = if let Some(updates) = on_progress.as_ref() {
+            Some(folder::transfer(&source,&from,&dest,&to,&expected,&lease,updates,verify_only)?)
+        } else {None};
+        Ok(PreparationResult{configuration:expected,folder_copy})
     }).await
 }
 

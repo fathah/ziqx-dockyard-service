@@ -24,7 +24,7 @@ func reservedSetupPath(path string) bool {
 // env_file paths even when the author wrote ".env". Resolve them against the
 // exporter’s verified project directory, never the destination filesystem.
 // A nil projection means the original Compose can also be used for review.
-func portableSetupCompose(raw []byte, files map[string][]byte, sourceDir, composeFile string) (string, []byte, error) {
+func portableSetupCompose(raw []byte, files map[string][]byte, sourceDir, composeFile string, resources map[string]bool) (string, []byte, error) {
 	var doc map[string]any
 	decoder := yaml.NewDecoder(bytes.NewReader(raw))
 	var extra any
@@ -39,10 +39,42 @@ func portableSetupCompose(raw []byte, files map[string][]byte, sourceDir, compos
 	if doc["name"] != nil && !ok {
 		return "", nil, fail("SETUP_PROJECT_NAME")
 	}
-	if doc["include"] != nil || doc["configs"] != nil || doc["secrets"] != nil || doc["models"] != nil {
+	if doc["include"] != nil || doc["models"] != nil {
 		return "", nil, fail("SETUP_AUXILIARY")
 	}
 	changed := false
+	for _, kind := range []string{"configs", "secrets"} {
+		if doc[kind] == nil {
+			continue
+		}
+		declarations, ok := doc[kind].(map[string]any)
+		if !ok {
+			return "", nil, fail("SETUP_AUXILIARY")
+		}
+		for _, value := range declarations {
+			def, ok := value.(map[string]any)
+			ref, hasFile := def["file"].(string)
+			if !ok || !hasFile {
+				return "", nil, fail("SETUP_AUXILIARY")
+			}
+			for key := range def {
+				if key != "file" && key != "name" {
+					return "", nil, fail("SETUP_AUXILIARY")
+				}
+			}
+			rel, err := prepare.ProjectReference(sourceDir, ".", ref)
+			if err != nil || reservedSetupPath(rel) || rel == composeFile || rel == "resolved.json" {
+				return "", nil, fail("SETUP_FILE_PATH")
+			}
+			if _, exists := files[rel]; !exists {
+				return "", nil, fail("SETUP_ENV_FILE")
+			}
+			resources[rel] = true
+			if filepath.IsAbs(ref) {
+				def["file"], changed = rel, true
+			}
+		}
+	}
 	for _, v := range services {
 		svc, ok := v.(map[string]any)
 		if !ok {
