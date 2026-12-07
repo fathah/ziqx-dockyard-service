@@ -445,6 +445,33 @@ pub(crate) fn ssh(
     native::root_login(app, &session, format!("{}:{}", identity.server_ip, identity.port), &account, false, || Ok(()))?;
     Ok(session)
 }
+pub fn create_stopped_stack(session: &Session, folder: &str, services: &[String]) -> Result<(), String> {
+    let expected = hash(services.join("\n").as_bytes());
+    let report = python_script(session, include_str!("../../updater/create_stopped.py"),
+                               &[folder, &expected], 780000, 256)
+        .map_err(|_| "The server connection ended before container creation could be verified.")?;
+    let error = match report.trim() {
+        "created" => return Ok(()),
+        "busy" => "Another migration operation is running on this server.",
+        "files" => "Check the project folder, Compose file and .env ownership and permissions.",
+        "config" => "Compose could not resolve the project configuration. Check its required environment values.",
+        "conflict" => "Docker found existing containers with a different state or project identity. Check the project again.",
+        "changed" => "The project changed during review. Refresh its inventory and try again.",
+        "mount" => "A bind mount source is missing on the destination. Copy its files first.",
+        "unsupported" => "This stack has services or storage that need individual preparation.",
+        "pull" => "Docker could not pull the service images. Check the VPS registry access.",
+        "preview" => "Compose could not preview a change limited to creating this stack’s resources.",
+        "create" => "Docker could not create the containers. Check destination names and storage, then retry.",
+        _ => "Docker could not verify the stopped containers. Check the destination again.",
+    };
+    Err(error.into())
+}
+pub fn clean_dangling_images(session: &Session) -> Result<String, String> {
+    // Docker's default image prune removes only unreferenced dangling images.
+    let report = command(session, r#"set -eu; result=$(docker image prune --force); printf '%s\n' "$result" | tail -n 1"#, 120000)
+        .map_err(|_| "Cleanup could not be confirmed. Check Docker disk usage on the VPS.".to_string())?;
+    Ok(report.trim().to_string())
+}
 fn command(session: &Session, cmd: &str, timeout: u32) -> Result<String, String> {
     command_limited(session, cmd, timeout, 8192)
 }

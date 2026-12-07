@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-provider-hostname-https"
+description = "Enables the provider_hostname_https command without any pre-configured scope."
+commands.allow = ["provider_hostname_https"]
+
+[[permission]]
+identifier = "deny-provider-hostname-https"
+description = "Denies the provider_hostname_https command without any pre-configured scope."
+commands.deny = ["provider_hostname_https"]

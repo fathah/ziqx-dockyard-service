@@ -84,6 +84,7 @@ func (s *Store) SyncInventory(scan model.Inventory, projectsOK, caddyOK, dockerO
 	}
 	now := time.Now().UTC()
 	v.LastSyncAt = &now
+	v.Resources = scan.Resources
 	v.Warnings = scan.Warnings
 	if projectsOK {
 		old := map[string]model.ExistingProject{}
@@ -110,6 +111,7 @@ func (s *Store) SyncInventory(scan model.Inventory, projectsOK, caddyOK, dockerO
 	}
 	if dockerOK {
 		v.DockerObservedAt = &now
+		v.Containers = scan.Containers
 	}
 	// Associate only unambiguous local published ports; never infer ownership.
 	owners := map[int]map[string]bool{}

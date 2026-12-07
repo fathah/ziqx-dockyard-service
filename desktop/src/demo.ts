@@ -34,6 +34,8 @@ export const demoProjects: Project[] = [
   releases: [release(i + 1), release(i + 2)],
 }));
 export const demoInventory: Inventory = {
+  resources: { cores: 4, cpu_percent: 23, memory_bytes: 16 * 1024 ** 3, memory_percent: 61, disk_bytes: 200 * 1024 ** 3, disk_percent: 82 },
+  containers: { running: 12, restarting: 0, exited: 2, unhealthy: 1, project_issues: {"notifications-staging":"Unhealthy"}, by_project: Object.fromEntries(demoProjects.map(p => [p.id, [p.id + "-app-1", p.id + "-worker-1"]])) },
   last_sync_at: date,
   projects_observed_at: date,
   caddy_observed_at: date,

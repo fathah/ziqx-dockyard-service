@@ -155,12 +155,16 @@ export type AppPreparation = {
   blocked?: Record<string, "image" | "environment" | "compose" | "storage">;
   prepared: string;
 };
+export const createStoppedStack = (serverAccount: string, project: string) =>
+  invoke<boolean>("create_stopped_stack", { serverAccount, project });
 export const prepareAppContainer = (serverAccount: string, project: string, approval: string | null = null) =>
   invoke<AppPreparation>("migration_prepare_app", { serverAccount, project, approval });
 export const browseDatabase = <V extends keyof BrowserViews>(serverAccount: string, project: string, view: V, endpoint = "", token = "", relation = 0, offset = 0, columnOffset = 0, rowVersion = "") =>
   invoke<BrowserViews[V]>("database_browse", { serverAccount, project, view, endpoint, token, relation, offset, columnOffset, rowVersion });
 
 export const read = <T>(read: Read) => invoke<T>("read_api", { read });
+export const cleanDanglingImages = (serverAccount: string) =>
+  invoke<string | null>("clean_dangling_images", {serverAccount});
 export type DomainHTTPSCheck = {
   state: string;
   http_status: number | null;

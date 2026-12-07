@@ -76,6 +76,44 @@ async fn hosts(
     Ok((from, to, lease))
 }
 
+#[tauri::command]
+pub async fn create_stopped_stack(
+    app: tauri::AppHandle,
+    c: State<'_, Control>,
+    server_account: String,
+    project: String,
+) -> Result<bool, String> {
+    let _gate = c.server_gate.lock().await;
+    let (host, _, lease) = active_host(&c, &server_account).await?;
+    let inventory = crate::read_api(c.clone(), protocol::Read::Inventory {}).await?;
+    let entry = inventory["projects"].as_array().and_then(|projects| projects.iter().find(|p|
+        p["id"].as_str() == Some(&project) && p["present"] == true && p["managed"] == false
+    )).ok_or("Refresh this server’s inventory and choose an unmanaged project.")?;
+    let folder = entry["name"].as_str().filter(|s| protocol::id(s)).ok_or("Invalid project folder.")?.to_owned();
+    if !project.starts_with("existing-") || entry["compose_files"].as_array().map(Vec::len) != Some(1) {
+        return Err("Choose a project with one Compose file.".into());
+    }
+    let mut services: Vec<String> = entry["services"].as_array().ok_or("No services found.")?
+        .iter().map(|s| s["name"].as_str().filter(|s| protocol::service_name(s))
+            .map(str::to_owned).ok_or("Invalid service name.")).collect::<Result<_, _>>()?;
+    services.sort();
+    if services.is_empty() { return Err("No services found.".into()); }
+    native_task(&c, move || {
+        lease.check()?;
+        let server_ip = &host.identity()?.server_ip;
+        let accepted = native::with_prompt(|| rfd::MessageDialog::new()
+            .set_title("Create stopped containers?")
+            .set_description(format!("Prepare {folder} on {} ({})?\n\nServices: {}\n\nDocker will pull missing images and create the containers and their Compose networks and volumes. The services will stay stopped.", host.name, server_ip, services.join(", ")))
+            .set_buttons(rfd::MessageButtons::OkCancel).show());
+        if accepted != rfd::MessageDialogResult::Ok { return Ok(false); }
+        lease.check()?;
+        let ssh = updater::ssh(&app, host.identity()?, Some("Create stopped Compose containers"))?;
+        lease.check()?;
+        updater::create_stopped_stack(&ssh, &folder, &services)?;
+        Ok(true)
+    }).await
+}
+
 fn hex_digest(s: &str) -> bool {
     s.len() == 64
         && s.bytes()
@@ -231,11 +269,29 @@ mod stream;
 #[path = "migration_volumes.rs"]
 pub mod volumes;
 
-fn interrupted(host: &Host) -> String {
-    format!(
-        "Connection to {} was interrupted. Check the migrator and verify the copy again.",
-        host.name
-    )
+// Only local operations, typed transport errors and recognized helper codes go
+// into diagnostics. Remote stderr may contain paths, configuration or secrets.
+fn interrupted(host: &Host, mode: &str, step: &str, reason: impl std::fmt::Display) -> String {
+    format!("Connection to {} was interrupted. Check the migrator and verify the copy again.\n\nOperation: {mode}\nSSH step: {step}\nTransport: {reason}", host.name)
+}
+
+fn helper_error(host: &Host, mode: &str, diagnostic: &str, status: Option<i32>) -> String {
+    let message = error_message(diagnostic);
+    let code = diagnostic.trim().lines().last().unwrap_or("").trim();
+    let known = message != error_message("");
+    format!("{} · {message}\n\nOperation: {mode}\nHelper code: {}\nExit status: {}",
+        host.name, if known { code } else { "unreported" },
+        status.map_or_else(|| "unavailable".into(), |s| s.to_string()))
+}
+
+fn io_reason(session: &Session, error: &std::io::Error) -> String {
+    if let Some(ssh) = ssh2::Error::last_session_error(session) {
+        return format!("{:?} (libssh2 {})", error.kind(), ssh.code());
+    }
+    match error.raw_os_error() {
+        Some(n) => format!("{:?} (OS {n})", error.kind()),
+        None => format!("{:?}", error.kind()),
+    }
 }
 
 fn open_remote(
@@ -260,8 +316,8 @@ fn open_remote(
     }
     lease.check()?;
     session.set_timeout(60000);
-    let mut ch = session.channel_session().map_err(|_| interrupted(host))?;
-    ch.exec(&command).map_err(|_| interrupted(host))?;
+    let mut ch = session.channel_session().map_err(|e| interrupted(host, mode, "open channel", e.code()))?;
+    ch.exec(&command).map_err(|e| interrupted(host, mode, "execute migrator", e.code()))?;
     Ok(ch)
 }
 
@@ -275,19 +331,18 @@ fn remote(
     lease: &terminal::Lease,
 ) -> Result<Zeroizing<Vec<u8>>, String> {
     let mut ch = open_remote(session, host, mode, args, lease)?;
-    let interrupted = || interrupted(host);
     if let Some(bytes) = input {
         for chunk in bytes.chunks(64 * 1024) {
             lease.check()?;
-            ch.write_all(chunk).map_err(|_| interrupted())?;
+            ch.write_all(chunk).map_err(|e| interrupted(host, mode, "write input", io_reason(session, &e)))?;
         }
     }
-    ch.send_eof().map_err(|_| interrupted())?;
+    ch.send_eof().map_err(|e| interrupted(host, mode, "send EOF", e.code()))?;
     let mut bytes = Zeroizing::new(Vec::new());
     Read::by_ref(&mut ch)
         .take((limit + 1) as u64)
         .read_to_end(&mut bytes)
-        .map_err(|_| interrupted())?;
+        .map_err(|e| interrupted(host, mode, "read output", io_reason(session, &e)))?;
     if bytes.len() > limit {
         return Err("The migrator response exceeded its size limit.".into());
     }
@@ -295,10 +350,11 @@ fn remote(
     ch.stderr()
         .take(4096)
         .read_to_string(&mut diagnostic)
-        .map_err(|_| interrupted())?;
-    ch.wait_close().map_err(|_| interrupted())?;
-    if ch.exit_status().map_err(|_| interrupted())? != 0 {
-        return Err(format!("{} · {}", host.name, error_message(&diagnostic)));
+        .map_err(|e| interrupted(host, mode, "read helper status", io_reason(session, &e)))?;
+    ch.wait_close().map_err(|e| interrupted(host, mode, "close channel", e.code()))?;
+    let status = ch.exit_status().map_err(|e| interrupted(host, mode, "read exit status", e.code()))?;
+    if status != 0 {
+        return Err(helper_error(host, mode, &diagnostic, Some(status)));
     }
     lease.check()?;
     Ok(bytes)
@@ -573,6 +629,22 @@ async fn prepare_project(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folder_diagnostics_preserve_codes_without_remote_output() {
+        let host = Host { id: "new".into(), name: "Destination".into(), key: String::new(),
+            pin: String::new(), ssh: None };
+        let error = helper_error(&host, "db-folder-verify", "sensitive output\nMIGRATION_FOLDER_MISSING", Some(1));
+        assert!(error.contains("Operation: db-folder-verify"));
+        assert!(error.contains("Helper code: MIGRATION_FOLDER_MISSING"));
+        assert!(error.contains("Exit status: 1"));
+        assert!(!error.contains("sensitive"));
+        let unknown = helper_error(&host, "db-folder-stage", "SECRET=example", None);
+        assert!(unknown.contains("Helper code: unreported"));
+        assert!(!unknown.contains("SECRET"));
+        let transport = interrupted(&host, "verify", "open channel", ssh2::ErrorCode::Session(-9));
+        assert!(transport.contains("open channel") && transport.contains("-9"));
+    }
 
     #[test]
     fn discovery_and_volume_failures_explain_the_check_and_discard_remote_text() {

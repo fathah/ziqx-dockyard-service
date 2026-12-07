@@ -11,7 +11,7 @@ import ServerManager from "./ServerManager";
 import ServerMigration from "./ServerMigration";
 import ServerDiagnostics from "./ServerDiagnostics";
 import ServerUpdater from "./ServerUpdater";
-import HomeServerUpdate from "./HomeServerUpdate";
+import ProjectsDashboard from "./ProjectsDashboard";
 import { ServerUpdatesProvider, useServerUpdateSession } from "./serverUpdates";
 import {
   useCallback,
@@ -45,7 +45,6 @@ import {
   LockKeyhole,
   Plus,
   RefreshCw,
-  Search,
   Server,
   Settings2,
   ShieldCheck,
@@ -77,7 +76,7 @@ import JobsTable from "./JobsTable";
 import CopyButton from "./CopyButton";
 import DomainConnection from "./DomainConnection";
 import { ConnectionHealth } from "./ServerRepair";
-import { ProviderDomains } from "./DomainProviders";
+import { ProviderDomains } from "./DomainsWorkspace";
 import Help from "./Help";
 import Accordion from "./Accordion";
 import Select from "./Select";
@@ -1202,34 +1201,34 @@ function App() {
                     <DatabaseBrowser account={activeServer} project={observedProject.id} name={observedProject.name} server={session.profile.name || session.profile.server_id} />}
                 />
               ) : page === "projects" ? (
-                <Projects
-                  serverUpdate={
-                    api.native && !preview && session.profile?.server_ip ? (
-                      <HomeServerUpdate
-                        openOperations={() => {
-                          setSelected(null);
-                          setPage("deployments");
-                        }}
-                      />
-                    ) : undefined
-                  }
-                  projects={shownProjects}
-                  recentProjects={recentProjects}
-                  inventory={shownInventory}
-                  updated={updated}
-                  loading={loading}
-                  initialLoading={initialWorkspaceLoading}
-                  select={(id) => {
-                    setProjectSection("overview");
-                    setSelected(id);
-                  }}
-                  selectObserved={(id) => setSelected(`observed:${id}`)}
-                  create={() => setModal({ kind: "create" })}
-                  refresh={() => {
-                    if (!preview) void refresh();
-                    else toast("This preview uses sample data.");
-                  }}
-                />
+                initialWorkspaceLoading ? (
+                  <><h1>Projects</h1><SkeletonStats count={4} /><SkeletonProjectTable /></>
+                ) : (
+                  <ProjectsDashboard
+                    key={serverScope}
+                    serverName={preview ? "Preview VPS" : session.profile?.name || "this VPS"}
+                    account={session.profile?.server_ip ? activeServer ?? undefined : undefined}
+                    enabled={!locked && !switching}
+                    preview={preview}
+                    jobs={shownJobs}
+                    openUpdates={() => openServerDetails("updates")}
+                    projects={shownProjects}
+                    recentProjects={recentProjects}
+                    inventory={shownInventory}
+                    updated={updated}
+                    loading={loading}
+                    select={(id, tab = "overview", service) => {
+                      setProjectSection(service ? tab + "/" + service : tab);
+                      setSelected(id);
+                    }}
+                    selectObserved={(id) => setSelected(`observed:${id}`)}
+                    create={() => setModal({ kind: "create" })}
+                    refresh={() => {
+                      if (!preview) void refresh();
+                      else toast("This preview uses sample data.");
+                    }}
+                  />
+                )
               ) : page === "deployments" ? (
                 <Jobs
                   jobs={shownJobs}
@@ -1241,8 +1240,19 @@ function App() {
                 />
               ) : page === "domains" ? (
                 <ProviderDomains
+                  key={activeServer ?? "domains"}
                   preview={preview}
-                  serverIP={session.profile?.server_ip}
+                  active={activeServer}
+                  servers={(readyServers.some(s => s.id === activeServer) || !session.profile || !activeServer
+                    ? readyServers
+                    : [...readyServers, { id: activeServer, profile: session.profile }]
+                  ).map(({id, profile}) => ({
+                    id, name: profile.name || profile.server_id, ip: profile.server_ip || "",
+                    routes: id === activeServer && updated ? {
+                      projects: shownProjects,
+                      sites: shownInventory?.caddy_observed_at && !shownInventory.warnings?.includes("CADDY_SCAN_FAILED") ? (shownInventory.sites ?? []).map(s => s.host_matcher) : null,
+                    } : undefined,
+                  }))}
                   routes={
                     <Domains
                       projects={shownProjects}
@@ -1439,349 +1449,6 @@ function Connect({
     </div>
   );
 }
-function Projects({
-  serverUpdate,
-  projects,
-  recentProjects,
-  inventory,
-  updated,
-  loading,
-  initialLoading,
-  select,
-  selectObserved,
-  create,
-  refresh,
-}: {
-  serverUpdate?: ReactNode;
-  projects: Project[];
-  recentProjects: string[];
-  inventory: Inventory | null;
-  updated?: string;
-  loading: boolean;
-  initialLoading: boolean;
-  select: (s: string) => void;
-  selectObserved: (id: string) => void;
-  create: () => void;
-  refresh: () => void;
-}) {
-  const [filter, setFilter] = useState("all");
-  const [query, setQuery] = useState("");
-  const [page, setPage] = useState(0);
-  const observed = (inventory?.projects ?? []).filter((p) => !p.managed);
-  const entries = [
-    ...projects.map((project) => ({ kind: "managed" as const, project })),
-    ...observed.map((project) => ({ kind: "observed" as const, project })),
-  ];
-  const recentOrder = new Map(recentProjects.map((id, index) => [id, index]));
-  entries.sort((a, b) => {
-    const key = (entry: (typeof entries)[number]) =>
-      entry.kind === "observed"
-        ? `observed:${entry.project.id}`
-        : entry.project.id;
-    return (
-      (recentOrder.get(key(a)) ?? Infinity) -
-      (recentOrder.get(key(b)) ?? Infinity)
-    );
-  });
-  const filtered = entries.filter(({ kind, project }) => {
-    const domains =
-      kind === "managed"
-        ? project.domains
-        : (inventory?.sites ?? [])
-            .filter((site) => site.project_ids.includes(project.id))
-            .map((site) => site.host_matcher);
-    const name = kind === "managed" ? project.app_id : project.name;
-    return (
-      (filter === "all" || project.environment === filter) &&
-      `${name} ${project.id} ${domains.join(" ")}`
-        .toLowerCase()
-        .includes(query.toLowerCase())
-    );
-  });
-  const maxPage = Math.max(0, Math.ceil(filtered.length / 20) - 1);
-  const slice = filtered.slice(
-    Math.min(page, maxPage) * 20,
-    Math.min(page, maxPage) * 20 + 20,
-  );
-  if (initialLoading) {
-    return (
-      <>
-        <div className="page-heading">
-          <h1>Projects</h1>
-          <Button type="button" className="button primary" onClick={create}>
-            <Plus size={17} /> New project
-          </Button>
-        </div>
-        {serverUpdate}
-        <SkeletonStats />
-        <div className="section-heading">
-          <h2>Projects</h2>
-          <RefreshCw size={16} className="spin" />
-        </div>
-        <div className="filters skeleton-filters" aria-hidden="true">
-          <Skeleton width={390} height={37} radius={6} />
-          <Skeleton width={195} height={36} radius={6} />
-        </div>
-        <SkeletonProjectTable />
-      </>
-    );
-  }
-  return (
-    <>
-      <div className="page-heading">
-        <div>
-          <h1>
-            Projects{" "}
-            <Help label="project management">
-              Dockyard deployments and existing Compose stacks from /docker
-              appear here. Choose Manage on this server to enable controls for an existing stack.
-            </Help>
-          </h1>
-        </div>
-        <Button type="button" className="button primary" onClick={create}>
-          <Plus size={17} />
-          New project
-        </Button>
-      </div>
-      {serverUpdate}
-      <div className="stats-grid three">
-        <Stat
-          label="Projects"
-          value={entries.length}
-          icon={Box}
-          note="Dockyard deployments and existing Compose stacks"
-        />
-        <Stat
-          label="Managed"
-          value={projects.length}
-          icon={Layers3}
-          note="Projects Dockyard can deploy and control"
-        />
-        <Stat
-          label="Existing Compose"
-          value={observed.length}
-          icon={FolderGit2}
-          note="Read-only stacks found in /docker"
-        />
-      </div>
-      <div className="workspace-grid">
-        <div className="project-area">
-          <div className="section-heading">
-            <h2>
-              Projects <span>{entries.length}</span>
-            </h2>
-            <Button
-              type="button"
-              className="icon-button"
-              aria-label="Refresh workspace"
-              title="Refresh workspace"
-              disabled={loading}
-              onClick={refresh}
-            >
-              <RefreshCw size={16} className={loading ? "spin" : ""} />
-            </Button>
-          </div>
-          <div className="filters">
-            <div className="segments">
-              {["all", ...environments].map((e) => (
-                <Button
-                  type="button"
-                  key={e}
-                  className={filter === e ? "selected" : ""}
-                  onClick={() => {
-                    setFilter(e);
-                    setPage(0);
-                  }}
-                >
-                  {e === "all" ? "All environments" : labels[e as Environment]}
-                </Button>
-              ))}
-            </div>
-            <label className="search">
-              <Search size={15} />
-              <input
-                aria-label="Search projects"
-                placeholder="Find a project…"
-                value={query}
-                onChange={(e) => {
-                  setQuery(e.target.value);
-                  setPage(0);
-                }}
-              />
-              <kbd>⌕</kbd>
-            </label>
-          </div>
-          <div className="project-table">
-            <div className="table-head">
-              <span>Project</span>
-              <span>State</span>
-              <span>Deployment</span>
-              <span>Route</span>
-              <span />
-            </div>
-            {slice.map((entry) => {
-              if (entry.kind === "observed") {
-                const p = entry.project;
-                const sites = (inventory?.sites ?? []).filter((site) =>
-                  site.project_ids.includes(p.id),
-                );
-                const ports = p.services.flatMap((s) => s.published_ports);
-                return (
-                  <Button
-                    type="button"
-                    className="project-row"
-                    key={`observed:${p.id}`}
-                    onClick={() => selectObserved(p.id)}
-                  >
-                    <span className="project-name">
-                      <ProjectLogo
-                        project={`observed:${p.id}`}
-                        name={p.name}
-                        tone="sand"
-                      />
-                      <span>
-                        <strong>{p.name}</strong>
-                        <span className="env-label">
-                          <i className="env-dot production" />
-                          Production · existing
-                        </span>
-                      </span>
-                    </span>
-                    <span>
-                      <Tag tone={p.present ? "neutral" : "red"}>
-                        {p.present ? "Observed" : "Missing folder"}
-                      </Tag>
-                    </span>
-                    <span className="deployment-label">
-                      <FolderGit2 size={14} />
-                      <span>
-                        Existing Compose
-                        <small>{p.services.length} services · read-only</small>
-                      </span>
-                    </span>
-                    <span className="route-label">
-                      <span>{sites[0]?.host_matcher ?? "No linked route"}</span>
-                      <small>
-                        {ports.length
-                          ? `:${ports[0]} observed port`
-                          : "No observed port"}
-                        {sites.length > 1 ? ` · +${sites.length - 1} more` : ""}
-                      </small>
-                    </span>
-                    <ChevronRight size={16} />
-                  </Button>
-                );
-              }
-              const p = entry.project;
-              return (
-                <Button
-                  type="button"
-                  className="project-row"
-                  key={p.id}
-                  onClick={() => select(p.id)}
-                >
-                  <span className="project-name">
-                    <ProjectLogo project={p.id} name={p.app_id} />
-                    <span>
-                      <strong>{p.app_id}</strong>
-                      <span className="env-label">
-                        <i className={`env-dot ${p.environment}`} />
-                        {labels[p.environment]}
-                      </span>
-                    </span>
-                  </span>
-                  <span>
-                    <Tag
-                      tone={
-                        p.state === "running"
-                          ? "green"
-                          : p.state === "stopped"
-                            ? "neutral"
-                            : "amber"
-                      }
-                    >
-                      <i
-                        className={
-                          p.state === "running" ? "green-dot" : "gray-dot"
-                        }
-                      />
-                      {p.state.replaceAll("_", " ")}
-                    </Tag>
-                  </span>
-                  <span className="deployment-label">
-                    {p.zerodowntime ? <Layers3 size={14} /> : <Box size={14} />}
-                    <span>
-                      {p.zerodowntime ? "Seamless updates" : "Single instance"}
-                      <small>
-                        {p.active_slot ? "Live instance" : "Not deployed"}
-                      </small>
-                    </span>
-                  </span>
-                  <span className="route-label">
-                    <span>
-                      {p.domains[0] ?? p.external_domains?.[0] ?? "No domain"}
-                    </span>
-                    <small>
-                      :{p.active_slot === "green" ? p.green_port : p.blue_port}
-                      {p.domains.length > 1
-                        ? ` · +${p.domains.length - 1} more`
-                        : ""}
-                    </small>
-                  </span>
-                  <ChevronRight size={16} />
-                </Button>
-              );
-            })}
-            {slice.length === 0 && (
-              <Empty
-                title={
-                  entries.length
-                    ? "No matching projects"
-                    : inventory === null
-                      ? "Inventory unavailable"
-                      : "No projects found"
-                }
-              >
-                {entries.length === 0 && inventory === null
-                  ? "Refresh to read existing Compose stacks."
-                  : entries.length === 0
-                    ? "Create a project or check VPS inventory."
-                    : undefined}
-              </Empty>
-            )}
-          </div>
-          <div className="table-footer">
-            <span>
-              {filtered.length} {filtered.length === 1 ? "project" : "projects"}
-              {updated ? ` · Read ${ago(updated)}` : ""}
-            </span>
-            <div>
-              <Button
-                type="button"
-                aria-label="Previous page"
-                disabled={page === 0}
-                onClick={() => setPage((p) => p - 1)}
-              >
-                <ChevronLeft size={15} />
-              </Button>
-              <span>
-                {Math.min(page, maxPage) + 1} / {maxPage + 1}
-              </span>
-              <Button
-                type="button"
-                aria-label="Next page"
-                disabled={page >= maxPage}
-                onClick={() => setPage((p) => p + 1)}
-              >
-                <ChevronRight size={15} />
-              </Button>
-            </div>
-          </div>
-        </div>
-      </div>
-    </>
-  );
-}
 function Stat({
   label,
   value,
@@ -1839,14 +1506,14 @@ export function ProjectDetail({
   openDeployments?: () => void;
   openShell?: (service: Service) => void;
 }) {
-  const [tab, setTab] = useState(initialTab);
+  const [tab, setTab] = useState(initialTab.split("/")[0]);
   const [migrationOpened, setMigrationOpened] = useState(initialTab === "migrate");
   const [configDirty, setConfigDirty] = useState(false);
   const [healthcheckRequest, setHealthcheckRequest] =
     useState<HealthcheckRequest>();
   const [services, setServices] = useState<Service[]>([]);
   const [updatingService, setUpdatingService] = useState<Service>();
-  const [selectedServiceKey, setSelectedServiceKey] = useState("");
+  const [selectedServiceKey, setSelectedServiceKey] = useState(initialTab.startsWith("services/") ? p.active_slot + "/" + initialTab.slice(9) : "");
   const [logsTarget, setLogsTarget] = useState<Service>();
   const [connectingService, setConnectingService] = useState<Service>();
   const [servicesLoading, setServicesLoading] = useState(!preview);

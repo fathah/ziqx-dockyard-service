@@ -56,6 +56,7 @@ func (s Scanner) Sync(ctx context.Context) (model.Inventory, error) {
 	if err != nil {
 		return v, err
 	}
+	cpuStart := readCPU()
 	projectsOK := s.projects(ctx, &v, managed)
 	if !projectsOK {
 		v.Warnings = append(v.Warnings, "PROJECT_SCAN_FAILED")
@@ -66,7 +67,7 @@ func (s Scanner) Sync(ctx context.Context) (model.Inventory, error) {
 			break
 		}
 	}
-	dockerOK := s.dockerPorts(ctx, &v)
+	dockerOK := s.dockerPorts(ctx, &v, managed)
 	if !dockerOK {
 		v.Warnings = append(v.Warnings, "DOCKER_SCAN_FAILED")
 	}
@@ -74,6 +75,7 @@ func (s Scanner) Sync(ctx context.Context) (model.Inventory, error) {
 	if !caddyOK {
 		v.Warnings = append(v.Warnings, "CADDY_SCAN_FAILED")
 	}
+	v.Resources = hostResources(cpuStart, s.Config.ProjectsRoot)
 	if err := s.Store.SyncInventory(v, projectsOK, caddyOK, dockerOK); err != nil {
 		return v, err
 	}
@@ -311,8 +313,23 @@ func portNumber(text string) (int, bool) {
 	return n, err == nil && n > 0 && n <= 65535
 }
 
-func (s Scanner) dockerPorts(ctx context.Context, v *model.Inventory) bool {
-	r, err := s.Runner.Run(ctx, s.Config.DockerBinary, s.Config.ProjectsRoot, []string{"ps", "--all", "--no-trunc", "--format", "{{json .Ports}}"})
+func (s Scanner) dockerPorts(ctx context.Context, v *model.Inventory, managed []model.Project) bool {
+	folders := map[string]string{}
+	stacks := map[string]string{}
+	for _, p := range v.Projects {
+		folders[filepath.Join(s.Config.ProjectsRoot, p.Name)] = p.ID
+	}
+	for _, p := range managed {
+		if p.Adoption != nil {
+			stacks[p.Adoption.ComposeProject] = p.ID
+		}
+		for slot := range p.Slots {
+			stacks["dy-"+s.Config.ServerID+"-"+p.ID+"-"+slot] = p.ID
+		}
+	}
+	counts := &model.ContainerInventory{ByProject: map[string][]string{}, ProjectIssues: map[string]string{}}
+	const format = `{"ports":{{json .Ports}},"name":{{json .Names}},"state":{{json .State}},"status":{{json .Status}},"folder":{{json (.Label "com.docker.compose.project.working_dir")}},"stack":{{json (.Label "com.docker.compose.project")}}}`
+	r, err := s.Runner.Run(ctx, s.Config.DockerBinary, s.Config.ProjectsRoot, []string{"ps", "--all", "--no-trunc", "--format", format})
 	if err != nil || r.Truncated || len(r.Output) > 2<<20 {
 		return false
 	}
@@ -321,11 +338,34 @@ func (s Scanner) dockerPorts(ctx context.Context, v *model.Inventory) bool {
 		if line == "" {
 			continue
 		}
-		var text string
-		if json.Unmarshal([]byte(line), &text) != nil {
+		var row struct{ Ports, Name, State, Status, Folder, Stack string }
+		if json.Unmarshal([]byte(line), &row) != nil {
 			return false
 		}
-		for _, match := range publishedPattern.FindAllStringSubmatch(text, -1) {
+		switch row.State {
+		case "running":
+			counts.Running++
+		case "restarting":
+			counts.Restarting++
+		case "exited", "dead":
+			counts.Exited++
+		}
+		if strings.Contains(row.Status, "(unhealthy)") {
+			counts.Unhealthy++
+		}
+		id := stacks[row.Stack]
+		if id == "" {
+			id = folders[row.Folder]
+		}
+		if id != "" && servicePattern.MatchString(row.Name) {
+			counts.ByProject[id] = append(counts.ByProject[id], row.Name)
+			if strings.Contains(row.Status, "(unhealthy)") {
+				counts.ProjectIssues[id] = "Unhealthy"
+			} else if row.State == "restarting" && counts.ProjectIssues[id] == "" {
+				counts.ProjectIssues[id] = "Restarting"
+			}
+		}
+		for _, match := range publishedPattern.FindAllStringSubmatch(row.Ports, -1) {
 			start, ok := portNumber(match[1])
 			if !ok {
 				return false
@@ -343,6 +383,7 @@ func (s Scanner) dockerPorts(ctx context.Context, v *model.Inventory) bool {
 			}
 		}
 	}
+	v.Containers = counts
 	v.ReservedPorts = append(v.ReservedPorts, ports...)
 	return true
 }

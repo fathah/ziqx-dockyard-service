@@ -106,6 +106,7 @@ export default function LocalManagementReview({
   const [created, setCreated] = useState("");
   const [revision, setRevision] = useState(0);
   function recheck() {
+    setCreationError("");
     setAssessment(null);
     setError("");
     setRevision((n) => n + 1);
@@ -144,6 +145,24 @@ export default function LocalManagementReview({
     !assessment?.execution_available &&
     blocked.length > 0 &&
     blocked.every((check) => check.code === "MIGRATION_SERVICE_MISMATCH");
+  const emptyStack = !preview && !oldServer && serverAccount && blocked.length === 1 &&
+    blocked[0].code === "MIGRATION_CONTAINERS_NOT_FOUND" && project.compose_files.length === 1 && project.services.length > 0;
+  const [creationError, setCreationError] = useState("");
+  async function createStopped() {
+    if (!emptyStack || !serverAccount || busy) return;
+    setBusy(true);
+    setCreationError("");
+    try {
+      if (await api.createStoppedStack(serverAccount, project.id)) {
+        setCreated("Containers");
+        recheck();
+      }
+    } catch (cause) {
+      setCreationError(String(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
   const ready =
     !preview &&
     !oldServer &&
@@ -208,6 +227,7 @@ export default function LocalManagementReview({
       ) : (
         <>
           <div className="project-review-body">
+            {creationError && <p className="project-review-issue" role="alert">{creationError}</p>}
             {created && (
               <p className="project-review-success" role="status">
                 <Check size={16} />
@@ -258,6 +278,11 @@ export default function LocalManagementReview({
           </div>
           {!preview && (assessment || error) && (
             <footer className="project-review-footer">
+              {emptyStack && (
+                <Button className="button primary" disabled={busy} onClick={() => void createStopped()}>
+                  {busy ? "Creating containers…" : "Create stopped containers"}
+                </Button>
+              )}
               {ready ? (
                 <Button
                   className="button primary"
@@ -272,7 +297,7 @@ export default function LocalManagementReview({
                   Server details <ArrowRight size={15} />
                 </Button>
               ) : (
-                <Button className="button" onClick={recheck}>
+                <Button className="button" disabled={busy} onClick={recheck}>
                   <RefreshCw size={14} /> Check again
                 </Button>
               )}

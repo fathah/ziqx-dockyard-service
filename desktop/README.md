@@ -8,10 +8,10 @@ Desktop bundles the VPS service version recorded in [`VERSION`](../VERSION) and 
 
 Use **Services → Pull & update → Seamless updates** for a stateless frontend or API with a Compose healthcheck. Dockyard keeps its replica count, checks all replacements and switches traffic before retiring the old group. Other services keep running. An internal API without a direct domain needs the opt-in [HAProxy integration](../docs/HAPROXY_UPDATES.md). Server updates are installed separately through **Server details → Updates** and leave application containers running.
 
-The local Apple Silicon build is **Desktop 0.1.34** with **backend 0.7.54**. To open that build, run this command from the repository root.
+The local Apple Silicon build is **Desktop 0.1.36** with **backend 0.7.55**. To open that build, run this command from the repository root.
 
 ```sh
-open desktop/releases/dockyard-0.1.34/Dockyard.app
+open desktop/src-tauri/target/release/bundle/macos/Dockyard.app
 ```
 
 Quit any previously opened Dockyard instance first so the single-instance guard does not bring an older build to the foreground. This local artifact uses an ad-hoc signature; it is not notarized for distribution.
@@ -304,9 +304,10 @@ Server certificate rotation requires a new authenticated enrollment containing t
 
 Open **Domains → Providers → Add Cloudflare**. Create a **user API token** in Cloudflare with **Zone / Zone / Read** and **Zone / DNS / Edit**, scoped to the domains you want to manage. The app opens Cloudflare’s token page; after creating the token, return to Dockyard and choose **Enter token & connect**. Touch ID and the secure native macOS prompt keep the token out of the webview. Browser OAuth requires a registered Dockyard public PKCE client and is not configured in this build.
 
-**Domains → Provider DNS** lists accessible Cloudflare zones by connection/account. View records, create/edit A, AAAA, CNAME, TXT, MX, NS, CAA and SRV records, delete records with confirmation, change TTL/proxy settings, and use the saved VPS IP. Other record types are visible and must be edited in Cloudflare. Lists are paginated; filters apply to the current page. DNS changes require Touch ID. Cloudflare remains responsible for domain registration, billing and zone onboarding; Caddy routing stays in the **Caddy routes** tab.
+**Domains** lists Cloudflare zones across connected accounts. Search by domain or hostname, filter by account or server, and open a zone to see each hostname’s origin, proxy setting, observed Caddy route, and HTTPS check. Review a routing issue to compare a hostname’s current target with the server running its project. **Edit** previews the DNS change before saving. Expand **Email** for MX, SPF, DKIM and DMARC records, or **All DNS records** for the full record editor and nameservers. **Caddy routes** opens the selected server’s route management.
 
-Connections are desktop-wide and saved in Dockyard’s local Keychain credential record. Reconnect replaces the local token. Disconnect removes the local connection without deleting remote DNS; revoke the token in Cloudflare if necessary. These tokens are never sent to the VPS and do not configure the daemon’s separate optional Cloudflare integration. No server update is needed for this desktop feature. GoDaddy is listed as coming later.
+Use **Add domain** to create a Cloudflare zone in the selected account and review the assigned nameservers. The token needs permission to create zones in that account. Connections are desktop-wide and kept in the Mac’s Keychain. Reconnect replaces the local token. Disconnect removes the local connection. Cloudflare DNS edits use the existing native authorization and stale-record checks.
+
 
 Native requests use a fixed HTTPS Cloudflare endpoint, no redirects or environment proxies, bounded responses and timeouts, and an unlocked-session lease. Record edits/deletes re-read `modified_on` before applying a change to detect stale forms (Cloudflare does not provide an atomic compare-and-swap through this flow). Writes are never retried automatically; after a connection failure, refresh to determine whether the change succeeded.
 

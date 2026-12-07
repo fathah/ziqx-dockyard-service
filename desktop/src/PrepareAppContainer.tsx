@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import Button from "./Button";
 import * as api from "./api";
-import { isPostgresImage } from "./MigrationServicePicker";
+import { isMongoImage, isPostgresImage } from "./MigrationServicePicker";
 import type { Inventory } from "./types";
 
 const reviewReason = {
@@ -52,7 +52,7 @@ export function DestinationServices({
         const option = plan.options.find((o) => o.service === name);
         const image =
           option?.image ?? services.find((s) => s.name === name)?.image;
-        const Icon = isPostgresImage(image) ? Database : Box;
+        const Icon = isMongoImage(image) || isPostgresImage(image) ? Database : Box;
         const StateIcon = present ? Check : option ? CircleDashed : CircleAlert;
         const state = present ? "present" : option ? "missing" : "blocked";
         const identity = (
@@ -234,10 +234,8 @@ export default function PrepareAppContainer({
             />
             {plan.options.length ? (
               <p className="project-review-hint">
-                {plan.options.length > 1 && !option
-                  ? "Choose an app to create. "
-                  : ""}
-                The app stays stopped while you finish syncing data.
+                {plan.options.length > 1 && !option && "Choose a service to prepare. "}
+                The new container will stay stopped.
               </p>
             ) : plan.missing.length === 0 ? (
               <p className="project-review-hint">All containers are present. Recheck the project to enable management.</p>

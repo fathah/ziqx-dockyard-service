@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { ShieldCheck } from "lucide-react";
+import { ProjectLogoScope } from "./ProjectLogo";
+import { previousHttpsCheck, rememberHttpsCheck } from "./projectHttpsHistory";
 import Button from "./Button";
 import * as api from "./api";
 
@@ -14,19 +16,20 @@ export default function DomainHTTPS({
   revision: string;
   disabled: boolean;
 }) {
+  const scope = useContext(ProjectLogoScope);
   const [checked, setChecked] = useState<api.DomainHTTPSCheck>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const sequence = useRef(0);
   useEffect(() => {
     sequence.current++;
-    setChecked(undefined);
+    setChecked(previousHttpsCheck(scope, project, hostname));
     setError("");
     setBusy(false);
     return () => {
       sequence.current++;
     };
-  }, [project, hostname, revision]);
+  }, [scope, project, hostname, revision]);
   const messages: Record<string, string> = {
     dns_failed: "DNS could not resolve",
     private_address: "Domain resolves to a private address",
@@ -67,7 +70,10 @@ export default function DomainHTTPS({
           setChecked(undefined);
           try {
             const result = await api.checkDomainHTTPS(project, hostname);
-            if (sequence.current === current) setChecked(result);
+            if (sequence.current === current) {
+              rememberHttpsCheck(scope, project, hostname, result);
+              setChecked(result);
+            }
           } catch (e) {
             if (sequence.current === current)
               setError(

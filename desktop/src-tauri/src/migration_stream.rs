@@ -1,4 +1,4 @@
-use super::{error_message, interrupted, open_remote, Host};
+use super::{helper_error, interrupted, io_reason, open_remote, Host};
 use crate::terminal;
 use ssh2::{Channel, Session};
 use std::io::{ErrorKind, Read, Write};
@@ -12,6 +12,7 @@ pub(super) struct Stream<'a> {
     host: &'a Host,
     lease: &'a terminal::Lease,
     ch: Channel,
+    operation: String,
 }
 impl<'a> Stream<'a> {
     pub(super) fn open(
@@ -29,6 +30,7 @@ impl<'a> Stream<'a> {
             host,
             lease,
             ch,
+            operation: op.to_owned(),
         })
     }
     fn blocking(&self, timeout_ms: u32) {
@@ -42,7 +44,7 @@ impl<'a> Stream<'a> {
         self.lease.check()?;
         if let Err(e) = self.ssh.keepalive_send() {
             if e.code() != ssh2::ErrorCode::Session(-37) {
-                return Err(interrupted(self.host));
+                return Err(interrupted(self.host, &self.operation, "keepalive", e.code()));
             }
         }
         std::thread::sleep(Duration::from_millis(15));
@@ -54,7 +56,7 @@ impl<'a> Stream<'a> {
             match self.ch.read(b) {
                 Ok(n) => return Ok(n),
                 Err(e) if e.kind() == ErrorKind::WouldBlock => self.idle()?,
-                Err(_) => return Err(interrupted(self.host)),
+                Err(e) => return Err(interrupted(self.host, &self.operation, "read stream", io_reason(self.ssh, &e))),
             }
         }
     }
@@ -62,22 +64,22 @@ impl<'a> Stream<'a> {
         while !b.is_empty() {
             self.lease.check()?;
             match self.ch.write(b) {
-                Ok(0) => return Err(self.failure()),
+                Ok(0) => return Err(self.failure("write stream", "zero-byte write".into())),
                 Ok(n) => b = &b[n..],
                 Err(e) if e.kind() == ErrorKind::WouldBlock && !self.ch.eof() => self.idle()?,
-                Err(_) => return Err(self.failure()),
+                Err(e) => return Err(self.failure("write stream", io_reason(self.ssh, &e))),
             }
         }
         Ok(())
     }
-    fn failure(&mut self) -> String {
+    fn failure(&mut self, step: &str, cause: String) -> String {
         self.blocking(3000);
         let mut code = Zeroizing::new(String::new());
         let _ = self.ch.stderr().take(4096).read_to_string(&mut code);
         if code.is_empty() {
-            interrupted(self.host)
+            interrupted(self.host, &self.operation, step, cause)
         } else {
-            format!("{} · {}", self.host.name, error_message(&code))
+            helper_error(self.host, &self.operation, &code, self.ch.exit_status().ok())
         }
     }
     pub(super) fn eof(&mut self) -> Result<(), String> {
@@ -85,7 +87,7 @@ impl<'a> Stream<'a> {
             match self.ch.send_eof() {
                 Ok(()) => return Ok(()),
                 Err(e) if e.code() == ssh2::ErrorCode::Session(-37) => self.idle()?,
-                Err(_) => return Err(self.failure()),
+                Err(e) => return Err(self.failure("send EOF", e.code().to_string())),
             }
         }
     }
@@ -96,10 +98,11 @@ impl<'a> Stream<'a> {
             .stderr()
             .take(4096)
             .read_to_string(&mut code)
-            .map_err(|_| interrupted(self.host))?;
-        self.ch.wait_close().map_err(|_| interrupted(self.host))?;
-        if self.ch.exit_status().map_err(|_| interrupted(self.host))? != 0 {
-            return Err(format!("{} · {}", self.host.name, error_message(&code)));
+            .map_err(|e| interrupted(self.host, &self.operation, "read helper status", io_reason(self.ssh, &e)))?;
+        self.ch.wait_close().map_err(|e| interrupted(self.host, &self.operation, "close channel", e.code()))?;
+        let status = self.ch.exit_status().map_err(|e| interrupted(self.host, &self.operation, "read exit status", e.code()))?;
+        if status != 0 {
+            return Err(helper_error(self.host, &self.operation, &code, Some(status)));
         }
         self.lease.check()
     }
@@ -108,7 +111,7 @@ impl<'a> Stream<'a> {
             let n = self.read(buf)?;
             if n == 0 {
                 self.finish()?;
-                return Err("The migration transfer ended early.".into());
+                return Err(format!("The migration transfer ended early on {}.\n\nOperation: {}\nSSH step: read frame\nTransport: unexpected EOF", self.host.name, self.operation));
             }
             buf = &mut buf[n..];
         }

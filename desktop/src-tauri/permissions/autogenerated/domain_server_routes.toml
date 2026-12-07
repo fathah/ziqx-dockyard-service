@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-domain-server-routes"
+description = "Enables the domain_server_routes command without any pre-configured scope."
+commands.allow = ["domain_server_routes"]
+
+[[permission]]
+identifier = "deny-domain-server-routes"
+description = "Denies the domain_server_routes command without any pre-configured scope."
+commands.deny = ["domain_server_routes"]

@@ -81,6 +81,8 @@ export type Job = {
   finished_at?: string;
 };
 export type Inventory = {
+  resources?: { cores: number; cpu_percent?: number; memory_bytes?: number; memory_percent: number; disk_bytes?: number; disk_percent: number };
+  containers?: { running: number; restarting: number; exited: number; unhealthy: number; project_issues?: Record<string,string>; by_project: Record<string,string[]> };
   last_sync_at?: string;
   projects_observed_at?: string;
   caddy_observed_at?: string;

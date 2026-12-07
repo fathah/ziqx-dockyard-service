@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-create-stopped-stack"
+description = "Enables the create_stopped_stack command without any pre-configured scope."
+commands.allow = ["create_stopped_stack"]
+
+[[permission]]
+identifier = "deny-create-stopped-stack"
+description = "Denies the create_stopped_stack command without any pre-configured scope."
+commands.deny = ["create_stopped_stack"]

@@ -156,6 +156,126 @@ pub struct Listing {
     total_pages: u32,
     total: u64,
 }
+
+#[tauri::command]
+pub async fn provider_create_zone(
+    c: State<'_, Control>,
+    provider: String,
+    account: String,
+    name: String,
+) -> Result<Value, String> {
+    id(&account)?;
+    let name = name.trim().trim_end_matches('.').to_ascii_lowercase();
+    if !crate::domain_https::valid_hostname(&name) {
+        return Err("Enter the domain name, for example example.com.".into());
+    }
+    let lease = authority(&c).await?;
+    let _gate = c.provider_gate.lock().await;
+    lease.check()?;
+    let p = credential(&provider)?;
+    let check = lease.clone();
+    let reason = format!(
+        "Add {name} to Cloudflare account {account} with {}",
+        p.provider.name
+    );
+    native_task(&c, move || {
+        check.check()?;
+        native::authenticate_reason(&reason)?;
+        check.check()
+    })
+    .await?;
+    let result = request(&client()?, &p.token, Method::POST, "/zones",
+        Some(&json!({"name": name, "account": {"id": account}, "type": "full"})), &lease).await
+        .map_err(|error| if error.starts_with("Cloudflare denied access.") {
+            "Cloudflare denied zone creation. Check the account ID and the token’s permission to create zones in this account.".to_owned()
+        } else {error})?;
+    if result["result"]["name"].as_str() != Some(name.as_str())
+        || result["result"]["id"].as_str().is_none()
+    {
+        return Err("Refresh domains to check the result in Cloudflare.".into());
+    }
+    Ok(result["result"].clone())
+}
+
+#[tauri::command]
+pub async fn provider_hostname_https(
+    c: State<'_, Control>,
+    provider: String,
+    zone: String,
+    record: String,
+    hostname: String,
+) -> Result<crate::domain_https::Check, String> {
+    id(&zone)?;
+    id(&record)?;
+    if !crate::domain_https::valid_hostname(&hostname) {
+        return Err("Choose a concrete hostname to check HTTPS.".into());
+    }
+    let lease = authority(&c).await?;
+    let p = credential(&provider)?;
+    let result = request(
+        &client()?,
+        &p.token,
+        Method::GET,
+        &format!("/zones/{zone}/dns_records/{record}"),
+        None,
+        &lease,
+    )
+    .await?;
+    let r = &result["result"];
+    if r["id"] != record
+        || r["name"] != hostname
+        || !matches!(r["type"].as_str(), Some("A" | "AAAA" | "CNAME"))
+    {
+        return Err("This hostname changed. Refresh the domain before checking HTTPS.".into());
+    }
+    let checked = tokio::time::timeout(
+        Duration::from_secs(12),
+        crate::blocking_task(move || Ok(crate::domain_https::check(&hostname))),
+    )
+    .await
+    .map_err(|_| "HTTPS check timed out.")??;
+    lease.check()?;
+    Ok(checked)
+}
+
+// Read only domain assignments and Caddy hosts through the saved server's pinned connection.
+#[tauri::command]
+pub async fn domain_server_routes(c: State<'_, Control>, account: String) -> Result<Value, String> {
+    let lease = authority(&c).await?;
+    let key = account.clone();
+    let saved = crate::blocking_task(move || crate::servers::load(&key)).await?;
+    crate::validate_saved(&saved)?;
+    lease.check()?;
+    tokio::time::timeout(Duration::from_secs(45), async {
+        let peer = crate::make_session(saved, lease.expected, account).await?;
+        lease.check()?;
+        let projects_op = crate::read_op(&crate::Read::Projects {})?;
+        let sites_op = crate::read_op(&crate::Read::Inventory {})?;
+        let projects = crate::send(&peer, &projects_op).await?;
+        lease.check()?;
+        let inventory = crate::send(&peer, &sites_op).await;
+        lease.check()?;
+        let rows: Vec<_> = projects["projects"]
+            .as_array()
+            .ok_or("Project routes unavailable")?
+            .iter()
+            .map(|p| json!({ "app_id": p["app_id"], "state": p["state"], "domains": p["domains"] }))
+            .collect();
+        let sites = inventory.ok().and_then(|i| {
+            let scan_failed = i["warnings"].as_array().into_iter().flatten()
+                .any(|w| w == "CADDY_SCAN_FAILED");
+            if !i["caddy_observed_at"].is_string() || scan_failed {
+                return None;
+            }
+            let sites = i["sites"].as_array()?;
+            Some(sites.iter()
+                .filter_map(|site| site["host_matcher"].as_str().map(str::to_owned))
+                .collect::<Vec<_>>())
+        });
+        Ok(json!({"projects":rows,"sites":sites}))
+    }).await.map_err(|_| "Server route check timed out.".to_string())?
+}
+
 fn listing(response: Value, page: u32) -> Result<Listing, String> {
     let items = response["result"]
         .as_array()
@@ -293,6 +413,7 @@ pub async fn provider_zones(
     let _gate = c.provider_gate.lock().await;
     lease.check()?;
     let p = credential(&provider)?;
+    drop(_gate);
     listing(
         request(
             &client()?,
@@ -319,6 +440,7 @@ pub async fn provider_records(
     let _gate = c.provider_gate.lock().await;
     lease.check()?;
     let p = credential(&provider)?;
+    drop(_gate);
     listing(request(&client()?, &p.token, Method::GET, &format!("/zones/{zone}/dns_records?per_page=100&page={page_number}&order=name&direction=asc"), None, &lease).await?, page_number)
 }
 

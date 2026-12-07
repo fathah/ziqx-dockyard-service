@@ -27,7 +27,7 @@ func (r *fixtureRunner) Run(_ context.Context, binary, dir string, args []string
 		if r.dockerFail {
 			return process.Result{}, errors.New("offline")
 		}
-		return process.Result{Output: []byte(`"0.0.0.0:3300->80/tcp, [::]:3300->80/tcp"` + "\n")}, nil
+		return process.Result{Output: []byte(`{"ports":"0.0.0.0:3300->80/tcp, [::]:3300->80/tcp","name":"shop-web-1","state":"running","status":"Up (unhealthy)","folder":` + fmt.Sprintf("%q}", filepath.Join(dir, "shop")) + "\n")}, nil
 	}
 	if binary == "/usr/bin/caddy" && args[0] == "adapt" {
 		if r.caddyFail {
@@ -68,6 +68,9 @@ func TestExistingSyncIsSafeDurableAndReservesPorts(t *testing.T) {
 	}
 	if len(v.Projects) != 1 || v.Projects[0].Environment != model.Production || v.Projects[0].Managed || len(v.Projects[0].Services) != 2 || len(v.Sites) != 2 {
 		t.Fatal("existing metadata not synced", v)
+	}
+	if v.Containers == nil || v.Containers.Running != 1 || v.Containers.Unhealthy != 1 || v.Containers.ProjectIssues[v.Projects[0].ID] != "Unhealthy" || len(v.Containers.ByProject[v.Projects[0].ID]) != 1 || v.Resources == nil || v.Resources.DiskBytes == 0 {
+		t.Fatal("missing project or host telemetry", v)
 	}
 	if v.Sites[0].HostMatcher != "shop.example.com" || len(v.Sites[0].ProjectIDs) != 1 || v.Sites[0].ProjectIDs[0] != v.Projects[0].ID {
 		t.Fatal("local route association wrong", v.Sites)

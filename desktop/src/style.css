@@ -2965,7 +2965,7 @@ label {
   font-weight: 500;
   line-height: 1.6;
 }
-input:not([type="checkbox"]),
+input:not([type="checkbox"], [type="radio"]),
 textarea,
 select {
   display: block;

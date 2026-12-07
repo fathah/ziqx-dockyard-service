@@ -1499,6 +1499,33 @@ async fn server_compose_enable(app: tauri::AppHandle, c: State<'_, Control>) -> 
     .await
 }
 #[tauri::command]
+async fn clean_dangling_images(
+    app: tauri::AppHandle,
+    c: State<'_, Control>,
+    server_account: String,
+) -> Result<Option<String>, String> {
+    let (ssh, lease) = terminal_authority(&c).await?;
+    {
+        let mut inner = c.inner.lock().await;
+        lease.check()?;
+        session(&mut inner)?.check_account(&server_account)?;
+    }
+    native_task(&c, move || {
+        lease.check()?;
+        let approved = native::with_prompt(|| {
+            rfd::MessageDialog::new()
+                .set_title("Clean unused images?")
+                .set_description(format!("Remove untagged images unused by any container on {}. Images needed for a future rollback may need to be downloaded again.", ssh.server_ip))
+                .set_buttons(rfd::MessageButtons::OkCancel)
+                .show()
+        });
+        if approved != rfd::MessageDialogResult::Ok { return Ok(None); }
+        let session = updater::ssh(&app, &ssh, Some("Remove unused Docker images on your VPS"))?;
+        lease.check()?;
+        updater::clean_dangling_images(&session).map(Some)
+    }).await
+}
+#[tauri::command]
 async fn server_access_check(
     app: tauri::AppHandle,
     c: State<'_, Control>,
@@ -1751,6 +1778,8 @@ fn main() {
             terminal_forget_password,
             server_update_check,
             server_update_apply,
+            clean_dangling_images,
+            migration_prepare::create_stopped_stack,
             server_access_check,
             server_access_prepare,
             server_repair_preview,
@@ -1761,6 +1790,9 @@ fn main() {
             providers::provider_remove,
             providers::provider_token_page,
             providers::provider_zones,
+            providers::provider_create_zone,
+            providers::provider_hostname_https,
+            providers::domain_server_routes,
             providers::provider_records,
             providers::provider_service_dns_preview,
             providers::provider_service_dns_apply,

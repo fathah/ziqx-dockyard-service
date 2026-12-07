@@ -9,6 +9,7 @@ import {
   Server,
 } from "lucide-react";
 import Button from "./Button";
+import CopyButton from "./CopyButton";
 import MigrationSearchSelect from "./MigrationSearchSelect";
 import MigrationDatabases from "./MigrationDatabases";
 import MigrationMongo from "./MigrationMongo";
@@ -100,6 +101,7 @@ export default function ServerMigration({
   >({});
   const [receipt, setReceipt] = useState<api.MigrationReceipt | null>(null);
   const folder = receipt?.folder_copy;
+  const [folderDetails, setFolderDetails] = useState("");
   const [checkedAt, setCheckedAt] = useState("");
   const destinations = servers.filter(
     ({ id, setup_id }) => id !== activeServer && !setup_id,
@@ -215,6 +217,7 @@ export default function ServerMigration({
 
   function clearResult() {
     setReceipt(null);
+    setFolderDetails("");
     setError("");
   }
 
@@ -262,6 +265,8 @@ export default function ServerMigration({
         ? "Checking the folder backup…"
         : "Checking the project folder…",
     );
+    let phase = "Checking migrators and project configuration";
+    let bytes = 0;
     try {
       const selection = {
         serverAccount: activeServer,
@@ -271,19 +276,32 @@ export default function ServerMigration({
         release,
       };
       setReceipt(
-        await api.copyProjectFolder(selection, verifyOnly, (progress) =>
+        await api.copyProjectFolder(selection, verifyOnly, (progress) => {
+          phase = progress.phase;
+          bytes = Math.max(bytes, progress.bytes);
           setBusy(
             progress.phase === "scan"
               ? "Reading the project folder…"
               : progress.phase === "verify"
                 ? "Verifying the destination backup…"
                 : `Copying the project folder · ${(progress.bytes / 1048576).toFixed(1)} MiB`,
-          ),
-        ),
+          );
+        }),
       );
       setCheckedAt(new Date().toLocaleString());
     } catch (cause) {
-      setError(String(cause));
+      const detail = String(cause);
+      setError(detail.split("\n\n")[0]);
+      setFolderDetails([
+        new Date().toISOString(),
+        `Project: ${projectName || project}`,
+        `Source: ${source.name}`,
+        `Destination: ${destination.profile.name}`,
+        `Action: ${verifyOnly ? "Verify folder backup" : "Copy project folder"}`,
+        `Last phase: ${phase}`,
+        `Last reported transfer: ${bytes} bytes`,
+        detail,
+      ].join("\n"));
     } finally {
       setBusy("");
     }
@@ -628,6 +646,11 @@ export default function ServerMigration({
                 <div className="migration-notice" role="alert">
                   <strong>File verification stopped</strong>
                   <p>{error}</p>
+                  {folderDetails && <details>
+                    <summary>Show details</summary>
+                    <pre style={{whiteSpace: "pre-wrap", overflowWrap: "anywhere"}}>{folderDetails}</pre>
+                    <CopyButton text={folderDetails} label="Copy report" />
+                  </details>}
                 </div>
               )}
               {receipt && folder && (

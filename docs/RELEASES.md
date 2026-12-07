@@ -29,6 +29,10 @@ sudo install -o root -g root -m 0755 dockyardctl-linux-amd64 /usr/local/bin/dock
 
 Then follow [installation and credentials](INSTALL.md). The daemon requires Linux/root, Docker Compose, Caddy and private policy/credentials before it can start. The downloaded operator client runs as a regular user with its authorized credentials.
 
+## Desktop 0.1.36 · backend 0.7.55
+
+- The VPS inventory reports CPU, memory and disk usage, container counts, and unhealthy or restarting containers by project.
+
 ## Desktop 0.1.34 · backend 0.7.54
 
 - **Migrate → App files → Copy project folder** transfers the whole project in one action, including hidden files, nested directories, uploads and project-local Compose secrets. Dockyard verifies the private backup on the destination and installs the working copy when the destination folder is free. The receipt shows both paths.

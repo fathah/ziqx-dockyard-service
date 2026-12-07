@@ -4504,6 +4504,30 @@
       "Inventory": {
         "type": "object",
         "properties": {
+          "resources": {
+            "type": "object",
+            "description": "Snapshot of CPU, available memory and the filesystem containing the projects directory.",
+            "properties": {
+              "cores": { "type": "integer" },
+              "cpu_percent": { "type": "integer" },
+              "memory_bytes": { "type": "integer" },
+              "memory_percent": { "type": "integer" },
+              "disk_bytes": { "type": "integer" },
+              "disk_percent": { "type": "integer" }
+            }
+          },
+          "containers": {
+            "type": "object",
+            "description": "Last successful Docker observation.",
+            "properties": {
+              "running": { "type": "integer" },
+              "restarting": { "type": "integer" },
+              "exited": { "type": "integer" },
+              "unhealthy": { "type": "integer" },
+              "project_issues": { "type": "object", "additionalProperties": { "type": "string", "enum": ["Unhealthy", "Restarting"] } },
+              "by_project": { "type": "object", "additionalProperties": { "type": "array", "items": { "type": "string" } } }
+            }
+          },
           "last_sync_at": {
             "type": "string",
             "format": "date-time"

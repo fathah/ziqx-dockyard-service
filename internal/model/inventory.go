@@ -23,13 +23,31 @@ type ExistingSite struct {
 	Upstreams   []string `json:"upstreams"`
 	ProjectIDs  []string `json:"project_ids"`
 }
+type HostResources struct {
+	Cores         int    `json:"cores"`
+	CPUPercent    *int   `json:"cpu_percent,omitempty"`
+	MemoryBytes   uint64 `json:"memory_bytes,omitempty"`
+	MemoryPercent int    `json:"memory_percent"`
+	DiskBytes     uint64 `json:"disk_bytes,omitempty"`
+	DiskPercent   int    `json:"disk_percent"`
+}
+type ContainerInventory struct {
+	ProjectIssues map[string]string   `json:"project_issues,omitempty"`
+	Running       int                 `json:"running"`
+	Restarting    int                 `json:"restarting"`
+	Exited        int                 `json:"exited"`
+	Unhealthy     int                 `json:"unhealthy"`
+	ByProject     map[string][]string `json:"by_project"`
+}
 type Inventory struct {
-	LastSyncAt         *time.Time        `json:"last_sync_at,omitempty"`
-	ProjectsObservedAt *time.Time        `json:"projects_observed_at,omitempty"`
-	CaddyObservedAt    *time.Time        `json:"caddy_observed_at,omitempty"`
-	DockerObservedAt   *time.Time        `json:"docker_observed_at,omitempty"`
-	Projects           []ExistingProject `json:"projects"`
-	Sites              []ExistingSite    `json:"sites"`
-	ReservedPorts      []int             `json:"reserved_ports"`
-	Warnings           []string          `json:"warnings"`
+	Resources          *HostResources      `json:"resources,omitempty"`
+	Containers         *ContainerInventory `json:"containers,omitempty"`
+	LastSyncAt         *time.Time          `json:"last_sync_at,omitempty"`
+	ProjectsObservedAt *time.Time          `json:"projects_observed_at,omitempty"`
+	CaddyObservedAt    *time.Time          `json:"caddy_observed_at,omitempty"`
+	DockerObservedAt   *time.Time          `json:"docker_observed_at,omitempty"`
+	Projects           []ExistingProject   `json:"projects"`
+	Sites              []ExistingSite      `json:"sites"`
+	ReservedPorts      []int               `json:"reserved_ports"`
+	Warnings           []string            `json:"warnings"`
 }
