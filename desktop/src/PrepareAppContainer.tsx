@@ -1,125 +1,304 @@
-import { useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import {
+  Box,
+  Check,
+  ChevronDown,
+  CircleAlert,
+  CircleDashed,
+  Database,
+  LoaderCircle,
+  Plus,
+} from "lucide-react";
 import Button from "./Button";
 import * as api from "./api";
+import { isPostgresImage } from "./MigrationServicePicker";
+import type { Inventory } from "./types";
+
+type Services = Inventory["projects"][number]["services"];
+type Check =
+  | { kind: "checking" }
+  | { kind: "helper" }
+  | { kind: "plan"; plan: api.AppPreparation }
+  | { kind: "error"; message: string };
+
+export function DestinationServices({
+  plan,
+  services,
+  selected,
+  select,
+  busy,
+}: {
+  plan: api.AppPreparation;
+  services: Services;
+  selected: string;
+  select: (name: string) => void;
+  busy: boolean;
+}) {
+  const radioGroup = useId();
+  const rows = [
+    ...plan.missing.map((name) => ({ name, present: false })),
+    ...plan.present.map((name) => ({ name, present: true })),
+  ];
+  return (
+    <ul className="destination-services" aria-label="Containers on this server">
+      {rows.map(({ name, present }) => {
+        const option = plan.options.find((o) => o.service === name);
+        const image =
+          option?.image ?? services.find((s) => s.name === name)?.image;
+        const Icon = isPostgresImage(image) ? Database : Box;
+        const StateIcon = present ? Check : option ? CircleDashed : CircleAlert;
+        const state = present ? "present" : option ? "missing" : "blocked";
+        const identity = (
+          <>
+            <span className="destination-service-icon">
+              <Icon size={17} aria-hidden="true" />
+            </span>
+            <strong>{name}</strong>
+          </>
+        );
+        return (
+          <li key={name}>
+            {option && plan.options.length > 1 ? (
+              <label className="destination-service-name">
+                <input
+                  type="radio"
+                  name={radioGroup}
+                  checked={selected === name}
+                  onChange={() => select(name)}
+                  disabled={busy}
+                />
+                {identity}
+              </label>
+            ) : (
+              <span className="destination-service-name">{identity}</span>
+            )}
+            <span className="destination-state" data-state={state}>
+              <StateIcon size={13} aria-hidden="true" />
+              {present ? "Present" : option ? "To create" : "Needs review"}
+            </span>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
 
 export default function PrepareAppContainer({
   account,
-  server,
   project,
+  services,
   busy,
   setBusy,
   prepared,
+  recheck,
+  browseDatabases,
 }: {
   account: string;
-  server: string;
   project: string;
+  services: Services;
   busy: boolean;
   setBusy: (value: boolean) => void;
   prepared: (name: string) => void;
+  recheck: () => void;
+  browseDatabases?: () => void;
 }) {
-  const [plan, setPlan] = useState<api.AppPreparation | null>(null);
-  const [needsHelper, setNeedsHelper] = useState(false);
-  const [error, setError] = useState("");
-  async function review(install = false) {
+  const [check, setCheck] = useState<Check>({ kind: "checking" });
+  const [selection, setSelection] = useState("");
+  const [details, setDetails] = useState(false);
+  const detailId = useId();
+  const active = useRef(false);
+  useEffect(() => {
+    active.current = true;
+    let current = true;
+    // Opening the project review requests inspection only. Installation and
+    // container creation have separate, explicit actions.
+    async function inspect() {
+      await Promise.resolve();
+      if (!current) return;
+      try {
+        const helper = await api.browserHelper(account);
+        if (!current) return;
+        if (helper.state !== "ready") {
+          setCheck({ kind: "helper" });
+          return;
+        }
+        const plan = await api.prepareAppContainer(account, project);
+        if (current) setCheck({ kind: "plan", plan });
+      } catch (e) {
+        if (current) setCheck({ kind: "error", message: String(e) });
+      }
+    }
+    void inspect();
+    return () => {
+      current = false;
+      active.current = false;
+    };
+  }, [account, project]);
+
+  const plan = check.kind === "plan" ? check.plan : undefined;
+  const option =
+    plan?.options.length === 1
+      ? plan.options[0]
+      : plan?.options.find((o) => o.service === selection);
+
+  async function install() {
     setBusy(true);
-    setError("");
-    setPlan(null);
     try {
-      const helper = await api.browserHelper(account, install);
-      setNeedsHelper(helper.state !== "ready");
-      if (helper.state === "ready")
-        setPlan(await api.prepareAppContainer(account, project));
+      const helper = await api.browserHelper(account, true);
+      if (!active.current) return;
+      if (helper.state !== "ready") {
+        setCheck({
+          kind: "error",
+          message:
+            "The migration helper is still unavailable. Check the server connection and try again.",
+        });
+        return;
+      }
+      const next = await api.prepareAppContainer(account, project);
+      if (active.current) setCheck({ kind: "plan", plan: next });
     } catch (e) {
-      setError(String(e));
+      if (active.current) setCheck({ kind: "error", message: String(e) });
     } finally {
-      setBusy(false);
+      if (active.current) setBusy(false);
     }
   }
-  async function create(token: string) {
+
+  async function create() {
+    if (!option || busy) return;
     setBusy(true);
-    setError("");
     try {
-      const result = await api.prepareAppContainer(account, project, token);
-      prepared(result.prepared);
+      const result = await api.prepareAppContainer(
+        account,
+        project,
+        option.token,
+      );
+      if (active.current) prepared(result.prepared);
     } catch (e) {
-      setError(String(e));
-      setPlan(null);
+      // The native confirmation was dismissed before writing. The next attempt
+      // will still obtain and compare a fresh reviewed token on the server.
+      if (active.current && String(e) !== "Preparation cancelled.") {
+        setCheck({ kind: "error", message: String(e) });
+      }
     } finally {
-      setBusy(false);
+      if (active.current) setBusy(false);
     }
   }
+
   return (
-    <section aria-label="Prepare the destination app">
-      <h3>Prepare the app on {server}</h3>
-      <p>
-        Use the copied Compose and environment files to create the app. It stays
-        stopped while you finish syncing data.
-      </p>
-      {plan && (
-        <>
-          <dl>
-            <div>
-              <dt>Already on {server}</dt>
-              <dd>{plan.present.join(", ")}</dd>
+    <>
+      <div
+        className="project-review-body"
+        aria-busy={check.kind === "checking"}
+      >
+        {check.kind === "checking" && <p role="status">Checking containers…</p>}
+        {check.kind === "helper" && (
+          <p>Install the migration helper to check this server’s containers.</p>
+        )}
+        {check.kind === "error" && (
+          <p className="project-review-issue" role="alert">
+            {check.message}
+          </p>
+        )}
+        {plan && (
+          <>
+            <DestinationServices
+              plan={plan}
+              services={services}
+              selected={selection}
+              select={setSelection}
+              busy={busy}
+            />
+            {plan.options.length ? (
+              <p className="project-review-hint">
+                {plan.options.length > 1 && !option
+                  ? "Choose an app to create. "
+                  : ""}
+                The app stays stopped while you finish syncing data.
+              </p>
+            ) : (
+              <p className="project-review-hint">
+                {plan.missing.length
+                  ? "Review the missing services’ storage and Compose settings before creating them."
+                  : "All listed containers are present. Check the project again to enable management."}
+              </p>
+            )}
+            <div
+              hidden={!details}
+              id={detailId}
+              className="project-review-details"
+            >
+              <dl>
+                <div>
+                  <dt>Project folder</dt>
+                  <dd>
+                    <code>{plan.folder}</code>
+                  </dd>
+                </div>
+                {(option ? [option] : plan.options).map((o) => (
+                  <div key={o.service}>
+                    <dt>{o.service} image</dt>
+                    <dd>
+                      <code>{o.image}</code>
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+              {browseDatabases && (
+                <Button
+                  type="button"
+                  className="text-button"
+                  onClick={browseDatabases}
+                  disabled={busy}
+                >
+                  <Database size={14} /> Browse databases
+                </Button>
+              )}
             </div>
-            <div>
-              <dt>Still to create</dt>
-              <dd>{plan.missing.join(", ") || "None"}</dd>
-            </div>
-          </dl>
-          {plan.options.map((o) => (
-            <div className="controls" key={o.service}>
-              <Button
-                type="button"
-                className="button primary"
-                disabled={busy}
-                onClick={() => void create(o.token)}
-              >
-                Prepare {o.service} stopped
-              </Button>
-              <code>{o.image}</code>
-            </div>
-          ))}
-          {plan.missing.some(
-            (s) => !plan.options.some((o) => o.service === s),
-          ) && (
-            <p>
-              Review the storage and Compose settings for{" "}
-              <strong>
-                {plan.missing
-                  .filter((s) => !plan.options.some((o) => o.service === s))
-                  .join(", ")}
-              </strong>{" "}
-              before creating it.
-            </p>
+          </>
+        )}
+      </div>
+      {check.kind !== "checking" && (
+        <footer className="project-review-footer">
+          {plan && (
+            <Button
+              type="button"
+              className="text-button project-review-disclosure"
+              aria-expanded={details}
+              aria-controls={detailId}
+              disabled={busy}
+              onClick={() => setDetails(!details)}
+            >
+              Details <ChevronDown size={13} />
+            </Button>
           )}
-        </>
+          {check.kind === "helper" ? (
+            <Button
+              className="button primary"
+              disabled={busy}
+              onClick={() => void install()}
+            >
+              {busy ? "Setting up…" : "Install migration helper"}
+            </Button>
+          ) : plan?.options.length ? (
+            <Button
+              className="button primary"
+              disabled={busy || !option}
+              onClick={() => void create()}
+            >
+              {busy ? <LoaderCircle size={15} /> : <Plus size={15} />}
+              {busy
+                ? "Creating container…"
+                : option
+                  ? "Create " + option.service + " container"
+                  : "Create container"}
+            </Button>
+          ) : (
+            <Button className="button" disabled={busy} onClick={recheck}>
+              Check again
+            </Button>
+          )}
+        </footer>
       )}
-      {needsHelper && (
-        <p>
-          This server needs the bundled migration helper to review its
-          containers.
-        </p>
-      )}
-      {error && (
-        <p className="alert error" role="alert">
-          {error}
-        </p>
-      )}
-      {!plan && (
-        <Button
-          type="button"
-          className="button primary"
-          disabled={busy}
-          onClick={() => void review(needsHelper)}
-        >
-          {busy
-            ? "Checking destination…"
-            : needsHelper
-              ? "Set up helper and review"
-              : "Review missing app container"}
-        </Button>
-      )}
-    </section>
+    </>
   );
 }

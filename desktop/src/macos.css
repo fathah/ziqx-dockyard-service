@@ -74,6 +74,32 @@ p,
   margin-left: 220px;
   width: calc(100% - 220px);
 }
+.app-shell .dockyard-button.terminal-launcher {
+  position: fixed;
+  z-index: 12;
+  right: 22px;
+  bottom: 20px;
+  width: 46px;
+  height: 46px;
+  min-height: 46px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  box-shadow: 0 4px 14px #173b6630, 0 1px 3px #15284230;
+}
+.app-shell .terminal-launcher:focus-visible { outline: 3px solid var(--accent-mac); outline-offset: 3px; }
+body:has(.terminal-launcher) { --toast-bottom: 80px; }
+.app-shell:has(.terminal-launcher) .footer { padding-right: 54px; }
+.detached-terminal {
+  height: 100dvh;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+}
+.detached-terminal .terminal-controls { flex-wrap: wrap; }
+.detached-terminal .terminal-targets { max-width: 100%; flex-wrap: wrap; }
+.detached-terminal .terminal-server { flex: 1 1 120px; }
 .brand {
   gap: 8px;
   padding: 0 8px 18px;

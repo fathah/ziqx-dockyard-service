@@ -132,12 +132,24 @@ test("the destination app requires a review before container preparation", async
     appType: "custom",
   });
   try {
-    const { default: Prepare } = await vite.ssrLoadModule("/src/PrepareAppContainer.tsx");
-    const props = { account: "destination", server: "Ziqx Server", project: "existing-shop", busy: false, setBusy() {}, prepared() {} };
+    const { default: Prepare, DestinationServices } = await vite.ssrLoadModule("/src/PrepareAppContainer.tsx");
+    const props = { account: "destination", project: "existing-shop", services: [], busy: false, setBusy() {}, prepared() {}, recheck() {} };
     const html = renderToStaticMarkup(React.createElement(Prepare, props));
-    assert.match(html, /Prepare the app on Ziqx Server/);
-    assert.match(html, /Review missing app container/);
-    assert.doesNotMatch(html, /Prepare web stopped|Start app|Switch traffic/);
+    assert.match(html, /Checking containers/);
+    assert.doesNotMatch(html, /<button/);
+    const plan = { present: ["postgres"], missing: ["web", "worker", "storage"], options: [
+      {service: "web", image: "example/web:latest", token: "first"},
+      {service: "worker", image: "example/worker:latest", token: "second"},
+    ] };
+    const list = renderToStaticMarkup(React.createElement(DestinationServices, {
+      plan, services: [{name: "postgres", image: "postgres:17"}], selected: "worker", select() {}, busy: false,
+    }));
+    assert.match(list, /web<\/strong>.*?To create/s);
+    assert.match(list, /storage<\/strong>.*?Needs review/s);
+    assert.match(list, /postgres<\/strong>.*?Present/s);
+    assert.equal(list.match(/type="radio"/g)?.length, 2);
+    assert.equal(list.match(/checked=""/g)?.length, 1);
+    assert.doesNotMatch(list, /example\/web|first|second/);
   } finally {
     await vite.close();
   }

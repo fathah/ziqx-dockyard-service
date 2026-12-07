@@ -1,0 +1,162 @@
+.provider-dialog.project-review-dialog {
+  width: min(480px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  padding: 0;
+  border: 1px solid var(--separator);
+  border-radius: 14px;
+  color: var(--label);
+  box-shadow: 0 18px 64px #171a2433;
+}
+.project-review-dialog::backdrop {
+  background: #1f22274d;
+}
+.project-review-dialog .provider-dialog-heading {
+  align-items: flex-start;
+  flex-wrap: nowrap;
+  margin: 0;
+  padding: 20px 20px 16px;
+}
+.project-review-dialog .provider-dialog-heading h2 {
+  font-size: 20px;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+.project-review-server {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 5px;
+  color: var(--secondary);
+  font-size: 13px;
+}
+.project-review-body {
+  padding: 0 20px 18px;
+}
+.project-review-body p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.project-review-body p + p,
+.project-review-body p + button {
+  margin-top: 10px;
+}
+.destination-services {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow: hidden;
+  border: 1px solid #dedee3;
+  border-radius: 9px;
+}
+.destination-services li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+}
+.destination-services li + li {
+  border-top: 1px solid var(--separator);
+}
+.destination-service-name,
+.destination-service-icon,
+.destination-state,
+.project-review-success,
+.project-review-issue,
+.project-review-body p[role="status"] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.destination-service-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.destination-service-name input {
+  margin: 0;
+}
+.destination-service-icon {
+  flex: none;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  color: #515564;
+  background: #f0f1f5;
+}
+.destination-state {
+  flex: none;
+  gap: 4px;
+  padding: 3px 7px;
+  font-size: 12px;
+  border-radius: 6px;
+  background: #edf3fc;
+  color: #16569b;
+}
+.destination-state[data-state="present"] {
+  background: #ebf5ee;
+  color: #286241;
+}
+.destination-state[data-state="blocked"] {
+  background: #fff4dd;
+  color: #825717;
+}
+.project-review-body .project-review-hint {
+  margin-top: 12px;
+}
+.project-review-body .project-review-success {
+  color: #286241;
+}
+.project-review-body .project-review-issue {
+  color: #834516;
+  align-items: baseline;
+  overflow-wrap: anywhere;
+}
+.project-review-issue svg {
+  flex-shrink: 0;
+  align-self: flex-start;
+  margin-top: 2px;
+}
+.project-review-details {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--separator);
+}
+.project-review-details dl {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+}
+.project-review-details dl div {
+  display: grid;
+  grid-template-columns: minmax(6em, auto) 1fr;
+  gap: 14px;
+}
+.project-review-details dt {
+  color: var(--secondary);
+}
+.project-review-details dd {
+  margin: 0;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.project-review-details button {
+  margin-top: 9px;
+}
+.project-review-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--separator);
+  background: #f8f8fa;
+}
+.project-review-footer .project-review-disclosure {
+  margin-right: auto;
+}
+.project-review-disclosure[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}

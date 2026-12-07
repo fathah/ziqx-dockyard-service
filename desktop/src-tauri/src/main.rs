@@ -18,6 +18,7 @@ mod server_setup;
 mod setup;
 mod setup_error;
 mod terminal;
+mod terminal_window;
 mod tls;
 mod updater;
 
@@ -172,7 +173,8 @@ struct Control {
     provider_gate: Arc<Mutex<()>>,
     setup: Arc<Mutex<Option<server_setup::Review>>>,
     away: Arc<SyncMutex<AwayTimer>>,
-    terminal: Arc<SyncMutex<Option<terminal::Handle>>>,
+    terminal_open_gate: Arc<Mutex<()>>,
+    terminal: Arc<SyncMutex<terminal_window::Workspace>>,
 }
 impl Control {
     fn new() -> Self {
@@ -192,14 +194,15 @@ impl Control {
             provider_gate: Arc::new(Mutex::new(())),
             setup: Arc::new(Mutex::new(None)),
             away: Arc::new(SyncMutex::new(AwayTimer::default())),
-            terminal: Arc::new(SyncMutex::new(None)),
+            terminal_open_gate: Default::default(),
+            terminal: Default::default(),
         }
     }
-    async fn clear(&self) {
+    async fn clear(&self, app: &tauri::AppHandle) {
         self.away.lock().expect("focus timer poisoned").hold = None;
         native::clear_authentication();
         self.generation.fetch_add(1, Ordering::SeqCst);
-        self.terminal.lock().expect("terminal poisoned").take();
+        terminal_window::retire_stale(self, app);
         self.inner.lock().await.session = None;
         self.setup.lock().await.take();
     }
@@ -227,6 +230,7 @@ fn observe_focus(c: &Control, app: &tauri::AppHandle, focused: bool) {
         native::clear_authentication();
         // Revoke immediately even when an API call holds the async session mutex.
         let revoked = c.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        terminal_window::retire_stale(c, app);
         let _ = app.emit("session-locked", ());
         let c = c.clone();
         tauri::async_runtime::spawn(async move {
@@ -499,9 +503,9 @@ async fn session_info(c: State<'_, Control>) -> Result<Value, String> {
     )
 }
 #[tauri::command]
-async fn enroll(c: State<'_, Control>) -> Result<Value, String> {
+async fn enroll(app: tauri::AppHandle, c: State<'_, Control>) -> Result<Value, String> {
     let _gate = c.server_gate.lock().await;
-    c.clear().await;
+    c.clear(&app).await;
     let generation = c.generation.load(Ordering::SeqCst);
     let enrollment: Enrollment = native_task(&c, || {
         native::authenticate()?;
@@ -579,9 +583,9 @@ fn select_enrollment(title: &str) -> Result<Enrollment, String> {
     serde_json::from_slice(&bytes).map_err(|_| "Invalid enrollment format".into())
 }
 #[tauri::command]
-async fn unlock(c: State<'_, Control>, stay: Option<bool>) -> Result<Value, String> {
+async fn unlock(app: tauri::AppHandle, c: State<'_, Control>, stay: Option<bool>) -> Result<Value, String> {
     let _gate = c.server_gate.lock().await;
-    c.clear().await;
+    c.clear(&app).await;
     let generation = c.generation.load(Ordering::SeqCst);
     let (account, saved) = native_task(&c, move || {
         native::authenticate()?;
@@ -662,14 +666,14 @@ fn validate_pending(op: &Operation) -> Result<(), String> {
     Ok(())
 }
 #[tauri::command]
-async fn lock_session(c: State<'_, Control>) -> Result<(), String> {
-    c.clear().await;
+async fn lock_session(app: tauri::AppHandle, c: State<'_, Control>) -> Result<(), String> {
+    c.clear(&app).await;
     Ok(())
 }
 #[tauri::command]
-async fn forget_device(c: State<'_, Control>) -> Result<(), String> {
+async fn forget_device(app: tauri::AppHandle, c: State<'_, Control>) -> Result<(), String> {
     let _gate = c.server_gate.lock().await;
-    c.clear().await;
+    c.clear(&app).await;
     native_task(&c, || {
         native::authenticate()?;
         servers::remove_last()
@@ -1550,6 +1554,7 @@ async fn server_repair_apply(app: tauri::AppHandle, c: State<'_, Control>, actio
 #[tauri::command]
 async fn terminal_connect(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     c: State<'_, Control>,
     remember: bool,
     service: Option<terminal::ServiceTarget>,
@@ -1558,22 +1563,30 @@ async fn terminal_connect(
     {
         let mut terminal = c.terminal.lock().expect("terminal poisoned");
         lease.check()?;
-        terminal.take();
+        terminal.context(window.label(), lease.expected)?;
+        terminal.handle.take();
     }
     let check = lease.clone();
     let handle = app.clone();
+    let label = window.label().to_owned();
+    let workspace = c.terminal.clone();
     let (connection, connected) = native_task(&c, move || {
+        let check_window = || {
+            lease.check()?;
+            workspace.lock().expect("terminal poisoned").context(&label, lease.expected).map(|_| ())
+        };
+        check_window()?;
         native::authenticate_reason(&format!("Open root SSH access to {}:{}. This grants full server control.", ssh.server_ip, ssh.port))?;
-        lease.check()?;
+        check_window()?;
         let (session, _) = setup::connect(&ssh.server_ip, ssh.port, Some(&ssh.host_sha256))?;
         let account = terminal::account(&ssh.server_ip, ssh.port, &ssh.host_sha256);
-        native::root_login(&handle, &session, format!("{}:{}", ssh.server_ip, ssh.port), &account, remember, || lease.check())?;
-        lease.check()?;
+        native::root_login(&handle, &session, format!("{}:{}", ssh.server_ip, ssh.port), &account, remember, check_window)?;
+        check_window()?;
         let saved = native::root_password_saved(&account).unwrap_or(false);
         terminal::spawn(session, lease, saved, service)
     }).await?;
     check.check()?;
-    if !app
+    if !window.is_focused().unwrap_or(false) && !app
         .get_webview_window("main")
         .is_some_and(|w| w.is_focused().unwrap_or(false))
     {
@@ -1581,7 +1594,8 @@ async fn terminal_connect(
     }
     let mut terminal = c.terminal.lock().expect("terminal poisoned");
     check.check()?;
-    *terminal = Some(connection);
+    terminal.context(window.label(), check.expected)?;
+    terminal.handle = Some(connection);
     Ok(connected)
 }
 #[tauri::command]
@@ -1595,7 +1609,7 @@ async fn terminal_start(
 ) -> Result<(), String> {
     let reply = {
         let manager = c.terminal.lock().expect("terminal poisoned");
-        let handle = manager.as_ref().ok_or("Terminal is disconnected")?;
+        let handle = manager.handle.as_ref().ok_or("Terminal is disconnected")?;
         handle.matches(&id)?;
         handle.start(container, shell, cols, rows)?
     };
@@ -1610,7 +1624,7 @@ async fn terminal_start(
 #[tauri::command]
 fn terminal_input(c: State<'_, Control>, id: String, data: String) -> Result<(), String> {
     let manager = c.terminal.lock().expect("terminal poisoned");
-    let handle = manager.as_ref().ok_or("Terminal is disconnected")?;
+    let handle = manager.handle.as_ref().ok_or("Terminal is disconnected")?;
     handle.matches(&id)?;
     let data = Zeroizing::new(data);
     handle.input(&data)
@@ -1618,14 +1632,14 @@ fn terminal_input(c: State<'_, Control>, id: String, data: String) -> Result<(),
 #[tauri::command]
 fn terminal_resize(c: State<'_, Control>, id: String, cols: u32, rows: u32) -> Result<(), String> {
     let manager = c.terminal.lock().expect("terminal poisoned");
-    let handle = manager.as_ref().ok_or("Terminal is disconnected")?;
+    let handle = manager.handle.as_ref().ok_or("Terminal is disconnected")?;
     handle.matches(&id)?;
     handle.resize(cols, rows)
 }
 #[tauri::command]
 fn terminal_poll(c: State<'_, Control>, id: String) -> Result<terminal::Output, String> {
     let manager = c.terminal.lock().expect("terminal poisoned");
-    let handle = manager.as_ref().ok_or("Terminal is disconnected")?;
+    let handle = manager.handle.as_ref().ok_or("Terminal is disconnected")?;
     handle.matches(&id)?;
     Ok(handle.poll())
 }
@@ -1633,8 +1647,8 @@ fn terminal_poll(c: State<'_, Control>, id: String) -> Result<terminal::Output, 
 fn terminal_close(c: State<'_, Control>, id: String) -> Result<(), String> {
     let mut manager = c.terminal.lock().expect("terminal poisoned");
     // Closing stays available after lock, and a stale close cannot terminate a newer shell.
-    if manager.as_ref().is_some_and(|h| h.id == id) {
-        manager.take();
+    if manager.handle.as_ref().is_some_and(|h| h.id == id) {
+        manager.handle.take();
     }
     Ok(())
 }
@@ -1659,6 +1673,12 @@ async fn terminal_forget_password(c: State<'_, Control>) -> Result<(), String> {
 use sha2::Digest;
 fn desktop_context() -> tauri::Context<tauri::Wry> {
     tauri::generate_context!()
+}
+
+fn local_navigation(u: &url::Url) -> bool {
+    (u.scheme() == "tauri" && u.host_str() == Some("localhost"))
+        || (cfg!(debug_assertions) && u.scheme() == "http"
+            && u.host_str() == Some("127.0.0.1") && u.port() == Some(1420))
 }
 
 fn main() {
@@ -1717,6 +1737,8 @@ fn main() {
             server_setup::setup_install,
             server_setup::setup_resume,
             server_setup::setup_cancel,
+            terminal_window::open_terminal_window,
+            terminal_window::terminal_window_context,
             terminal_connect,
             terminal_start,
             terminal_input,
@@ -1743,13 +1765,7 @@ fn main() {
         ])
         .setup(move |app| {
             tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
-                .on_navigation(|u| {
-                    (u.scheme() == "tauri" && u.host_str() == Some("localhost"))
-                        || (cfg!(debug_assertions)
-                            && u.scheme() == "http"
-                            && u.host_str() == Some("127.0.0.1")
-                            && u.port() == Some(1420))
-                })
+                .on_navigation(local_navigation)
                 .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
                 .build()?;
             let handle = app.handle().clone();
@@ -1763,7 +1779,7 @@ fn main() {
                     let handle = focus_handle.clone();
                     let control = focus_control.clone();
                     let _ = focus_handle.run_on_main_thread(move || {
-                        let visible = handle.get_webview_window("main").is_some_and(|w| {
+                        let visible = handle.webview_windows().values().any(|w| {
                             w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(true)
                         });
                         observe_focus(&control, &handle, visible && native::app_is_active());
@@ -1788,8 +1804,12 @@ fn main() {
         })
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
-                native::clear_credential_cache();
-                window.app_handle().exit(0);
+                if window.label() == "main" {
+                    native::clear_credential_cache();
+                    window.app_handle().exit(0);
+                } else {
+                    window.state::<Control>().terminal.lock().expect("terminal poisoned").closed(window.label());
+                }
             }
             // Sample application activation on the main thread. Webview/window focus
             // changes inside Dockyard must not start the away timer.

@@ -1,6 +1,14 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import type { Read, Session, Pending, SavedServer, SetupPreview, SetupResult } from "./types";
 export const native = isTauri();
+export type ShellRequest = {
+  composeProject: string;
+  composeService?: string;
+  service: string;
+  nonce: number;
+};
+export const openTerminalWindow = (account: string, request?: ShellRequest) =>
+  invoke<void>("open_terminal_window", { account, request: request ?? null });
 export const sessionInfo = () => invoke<Session>("session_info");
 export const unlock = (stay = false) => invoke<Session>("unlock", { stay });
 export const enroll = () => invoke<Session>("enroll");

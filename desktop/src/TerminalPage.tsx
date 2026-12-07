@@ -6,16 +6,12 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Fingerprint, Terminal, Unplug, Box, X } from "lucide-react";
 import "@xterm/xterm/css/xterm.css";
 import Help from "./Help";
+import type { ShellRequest } from "./api";
+export type { ShellRequest } from "./api";
 
 type Container = {
   id: string;
   name: string;
-};
-export type ShellRequest = {
-  composeProject: string;
-  composeService?: string;
-  service: string;
-  nonce: number;
 };
 type Connection = {
   id: string;
@@ -150,12 +146,11 @@ export default function TerminalPage({
       if (current && started.current) {
         try {
           const output = await invoke<Output>("terminal_poll", { id: current });
-          if (!mounted || id.current !== current) return;
-          if (output.data)
+          if (mounted && id.current === current && output.data)
             await new Promise<void>((resolve) =>
               terminal.write(decode(output.data), resolve),
             );
-          if (output.closed) {
+          if (mounted && id.current === current && output.closed) {
             started.current = false;
             terminal.options.disableStdin = true;
             setActive(false);
@@ -191,7 +186,7 @@ export default function TerminalPage({
       term.current = null;
       fit.current = null;
     };
-    // A terminal remains mounted when navigating between Dockyard pages.
+    // The shell belongs to this window for its lifetime.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useEffect(() => {
@@ -227,12 +222,28 @@ export default function TerminalPage({
   useEffect(() => {
     if (!request || request.nonce === handled.current || !native || !server)
       return;
-    handled.current = request.nonce;
+    let current = true;
     void (async () => {
+      await Promise.resolve();
+      if (!current) return;
+      handled.current = request.nonce;
+      if (
+        id.current &&
+        serviceTarget?.composeProject === request.composeProject &&
+        (serviceTarget.composeService ?? serviceTarget.service) ===
+          (request.composeService ?? request.service)
+      ) {
+        term.current?.focus();
+        return;
+      }
       if (id.current || connection) await disconnect();
+      if (!current) return;
       setServiceTarget(request);
       await connect(request);
     })();
+    return () => {
+      current = false;
+    };
     // Only a new request opens a shell; connect/disconnect read refs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [request, native, server]);
@@ -348,10 +359,10 @@ export default function TerminalPage({
           <div className="terminal-toolbar">
             <Help label="SSH security">
               Connect to the enrolled VPS over pinned SSH with Touch ID. Choose
-              “Remember this server’s password in Keychain” at the Mac prompt
-              to reuse a verified root password after reopening Dockyard. Container shells use
-              the container’s configured user. The shell stays open across pages
-              and closes when Dockyard locks.
+              “Remember this server’s password in Keychain” at the Mac prompt to
+              reuse a verified root password after reopening Dockyard. Container
+              shells use the container’s configured user. Locking Dockyard or
+              switching servers closes this terminal.
             </Help>
             {connection ? (
               <Button

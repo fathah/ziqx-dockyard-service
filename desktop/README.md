@@ -8,10 +8,10 @@ Desktop bundles the VPS service version recorded in [`VERSION`](../VERSION) and 
 
 Use **Services → Pull & update → Seamless updates** for a stateless frontend or API with a Compose healthcheck. Dockyard keeps its replica count, checks all replacements and switches traffic before retiring the old group. Other services keep running. An internal API without a direct domain needs the opt-in [HAProxy integration](../docs/HAPROXY_UPDATES.md). Server updates are installed separately through **Server details → Updates** and leave application containers running.
 
-The local Apple Silicon build is **Desktop 0.1.32** with **backend 0.7.53**. To open that build, run this command from the repository root.
+The local Apple Silicon build is **Desktop 0.1.33** with **backend 0.7.53**. To open that build, run this command from the repository root.
 
 ```sh
-open desktop/releases/dockyard-0.1.32/Dockyard.app
+open desktop/releases/dockyard-0.1.33/Dockyard.app
 ```
 
 Quit any previously opened Dockyard instance first so the single-instance guard does not bring an older build to the foreground. This local artifact uses an ad-hoc signature; it is not notarized for distribution.
@@ -48,9 +48,9 @@ From **Projects**, open a running Compose project and select **Migrate**. The ta
 1. Switch to the source server and open **Server details → Migration**. Choose the running project and another saved VPS as the destination.
 2. Select **Check both servers**. Use **Set up migrator** wherever setup is required. Desktop verifies the enrolled SSH host key, Dockyard certificate, server identity and helper checksum. Each server needs a pinned SSH enrollment, root SSH access, Python 3, and a server-wide key with `compose.admin`, `deploy.read` and `deploy.environment`. The bundled executable targets Linux x86-64. Setup installs only the helper and runs its readiness check.
 3. Choose **Continue to migration → App files**, then select the application service from the project’s Compose file. Choose **Copy and verify files** and review the source and destination in the native confirmation. For a multi-service project, the copy includes the shared Compose and environment files. Active release inputs, any independently deployed service revision, editable project files and saved draft inputs are preserved separately. Secret contents travel over the two pinned SSH connections through native memory. Desktop displays a receipt with filenames and a SHA-256 fingerprint.
-4. Use **Verify existing copy** to compare the current source against the files read back from the destination, including after reopening Desktop. Repeating a copy reuses a matching verified snapshot. A new source configuration gets a new snapshot. Missing, unreadable or unsupported required environment references block verification.
+4. Use **Verify staged files** to compare the current source against the files read back from the destination, including after reopening Desktop. Repeating a copy reuses a matching verified snapshot. A new source configuration gets a new snapshot. Missing, unreadable or unsupported required environment references block verification.
 
-The default destination folder is `/var/lib/dockyard/migration-staging/<fingerprint>/`. A custom `state_dir` replaces `/var/lib/dockyard`. Expand **App files → Verified files and checksum** to find the folder for a copy. The migrator opens Dockyard project metadata read-only.
+The default staging folder is `/var/lib/dockyard/migration-staging/<fingerprint>/`. A custom `state_dir` replaces `/var/lib/dockyard`. Expand **App files → Verified files and checksum** to find this copy. Once destination setup installs the Compose folder, the next inventory scan lists it by folder name under **Projects → Existing Compose**. The server scans every five minutes.
 
 ### Copy a service's Docker volumes
 
@@ -71,7 +71,7 @@ Verification covers file contents, names, permissions, numeric ownership, modifi
 4. On a fresh destination, choose **Review destination setup**. Review the project folder, PostgreSQL image and named data volume. Choose **Set up destination database** and confirm on your Mac. Dockyard copies the active Compose and environment files into the destination project folder (by default `/docker/<project-folder>`), starts the selected service and checks its cluster and storage. Confirm the import to use the snapshot already on that server. Existing project folders and storage with a different identity require review.
 5. Desktop shows **Database copied and verified** after the destination passes verification. The destination service must be running with persistent storage and a new or empty database. If the service is not ready yet, the snapshot remains available on the destination. **Saved snapshots → Use a saved snapshot** resumes a copy after reopening Desktop.
 
-Once the copy is verified, you can prepare the app on the destination. Open its project, choose **Manage on this server → Review missing app container**, review the service and image, then choose **Prepare … stopped**. This uses the project files that Migration placed beside its running PostgreSQL service. Dockyard checks the stopped container and rechecks local management. If the app itself needs a data volume, finish its storage handoff first.
+Once the copy is verified, you can prepare the app on the destination. Open its project, choose **Manage on this server**, review the listed containers, then choose **Create … container**. Expand **Details** for the Compose folder and image. This uses the project files that Migration placed beside its running PostgreSQL service. Dockyard checks the stopped container and rechecks local management. Services with their own persistent mounts require a separate storage handoff. Before starting an app that used the old VPS’s core PostgreSQL, check that its destination connection points to the project’s Compose database.
 
 For Jev suggestions, open **Settings** at the bottom of the sidebar. Under **Jev**, choose **Add API key** and paste your TypeSafe key into the Mac prompt. The key is shared across projects and servers on this Mac. Settings shows whether a key is saved and lets you replace or remove it. **Jev settings** in Migration opens the same dialog and preserves your project selection.
 
@@ -101,7 +101,7 @@ If review reports a Caddy problem, **Check & repair connection** shows the same 
 
 ## Built-in terminal
 
-Choose **Terminal** in the sidebar, then **Connect with Touch ID** for a VPS root shell. To open a container shell, click the terminal icon in that service’s **Services** row. A separate root SSH connection checks the server IP, port and host fingerprint saved during enrollment before sending credentials. Password entry uses a native macOS secure field; passwords never enter the webview, enrollment JSON, SQLite or app logs. This requires an SSH enrollment and root password login already permitted by the server; the app does not change SSH policy.
+After unlocking Dockyard, click the terminal icon in the bottom-right corner of any workspace page. The terminal opens in its own Mac window. Click the icon again to bring that window forward. Choose **Connect with Touch ID** for a VPS root shell. To open a container shell, click the terminal icon in that service’s **Services** row. A separate root SSH connection checks the server IP, port and host fingerprint saved during enrollment before sending credentials. Password entry uses a native macOS secure field; passwords never enter the webview, enrollment JSON, SQLite or app logs. This requires an SSH enrollment and root password login already permitted by the server; the app does not change SSH policy.
 
 Dockyard keeps saved server credentials, remembered SSH passwords and provider keys in one JSON record in the local macOS login Keychain. After you authorize access, the native app reads the record once and reuses it in memory. Opening the lock screen checks enrollment metadata. Touch ID still gates access to protected actions. Legacy items move into the record when first needed, so macOS may prompt for those items during the upgrade. Root passwords remain bound to their server IP, port and SSH fingerprint. Quitting clears the in-memory cache.
 
@@ -111,7 +111,7 @@ The root terminal opens a full administrative login shell without querying Docke
 
 The Services table shows verified running container names and short IDs, with copy actions for the name and full ID. These come from the same project-scoped inspection used for host ports; stopped services and unavailable runtime information are shown explicitly. VPS service **0.7.35+** supplies this metadata. The terminal shortcut also works with older VPS services. Local fixtures at `/tests/terminal-preview.html` (add `?missing` for a missing container) and `/tests/service-availability-preview.html` exercise both flows without a VPS.
 
-One terminal is open at a time. It stays connected when switching Dockyard pages. **Disconnect**, `exit`, app closure, manual lock, or five minutes away from the app closes the connection. Disconnecting does not roll back commands or guarantee that remote background processes have stopped; terminal commands bypass managed deployment reviews and may change any server resource. To preserve deployment tracking, use Dockyard’s Compose deployment controls for normal releases.
+One terminal is open at a time. It stays connected when switching Dockyard pages. Closing the terminal window, disconnecting, exiting the shell, switching servers or locking Dockyard ends its connection. The workspace stays open when you close the terminal. Disconnecting does not roll back commands or guarantee that remote background processes have stopped; terminal commands bypass managed deployment reviews and may change any server resource. To preserve deployment tracking, use Dockyard’s Compose deployment controls for normal releases.
 
 Terminal history is held only in memory, with 2,000 lines of scrollback, bounded output/backpressure and 8 KiB input chunks. Remote clipboard (OSC 52), hyperlinks (OSC 8) and window control are disabled. Commands run on the VPS may still appear in its shell history or server audit logs; this app does not disable those logs. This local ad-hoc Mac build does not claim production code-signing or absolute protection against a compromised Mac/root server.
 

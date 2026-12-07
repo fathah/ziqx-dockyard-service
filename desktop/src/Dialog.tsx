@@ -8,11 +8,15 @@ export default function Dialog({
   children,
   close,
   busy,
+  subtitle,
+  className,
 }: {
   title: string;
   children: ReactNode;
   close: () => void;
   busy?: boolean;
+  subtitle?: ReactNode;
+  className?: string;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const heading = useId();
@@ -25,14 +29,17 @@ export default function Dialog({
     <dialog
       ref={ref}
       aria-labelledby={heading}
-      className="provider-dialog"
+      className={["provider-dialog", className].filter(Boolean).join(" ")}
       onCancel={(event) => {
         event.preventDefault();
         if (!busy) close();
       }}
     >
       <div className="provider-dialog-heading">
-        <h2 id={heading}>{title}</h2>
+        <div>
+          <h2 id={heading}>{title}</h2>
+          {subtitle}
+        </div>
         <Button
           type="button"
           className="icon-button"

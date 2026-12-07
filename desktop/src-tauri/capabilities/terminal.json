@@ -1,0 +1,16 @@
+{
+  "identifier": "terminal",
+  "description": "Detached Dockyard terminal and its pinned SSH session.",
+  "windows": ["terminal-*"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-terminal-window-context",
+    "allow-terminal-connect",
+    "allow-terminal-start",
+    "allow-terminal-input",
+    "allow-terminal-resize",
+    "allow-terminal-poll",
+    "allow-terminal-close"
+  ]
+}

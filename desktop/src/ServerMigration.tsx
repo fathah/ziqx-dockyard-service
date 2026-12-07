@@ -546,11 +546,10 @@ export default function ServerMigration({
           </nav>
           <div className="migration-taskbody">
             <section hidden={task !== "files"} aria-label="App files">
-              <h3>Copy app files</h3>
+              <h3>Stage app files</h3>
               <p>
-                Copy the shared Compose file, environment files, and the
-                selected service’s release settings to a private staging folder
-                on {destination.profile.name}.
+                Save the Compose file, environment files, and service settings in
+                a private folder on {destination.profile.name}.
               </p>
               {picker(false)}
               {service && (
@@ -567,7 +566,7 @@ export default function ServerMigration({
                     disabled={changing || !release}
                     onClick={() => void prepare(true)}
                   >
-                    Verify existing copy
+                    Verify staged files
                   </Button>
                 </div>
               )}
@@ -580,14 +579,19 @@ export default function ServerMigration({
               {receipt && (
                 <div className="migration-success" role="status">
                   <strong>
-                    <CheckCircle2 size={16} /> App files verified
+                    <CheckCircle2 size={16} /> {receipt.files.length}{" "}
+                    {receipt.files.length === 1 ? "file" : "files"} staged on{" "}
+                    {destination.profile.name}
                   </strong>
                   <p>
-                    {receipt.files.length} files for {receipt.service} matched
-                    on {destination.profile.name} at {checkedAt}.
+                    After destination setup, the next inventory scan lists the
+                    Compose folder under <strong>Projects</strong>.
                   </p>
                   <details>
                     <summary>Verified files and checksum</summary>
+                    <p>
+                      Verified for <code>{receipt.service}</code> at {checkedAt}.
+                    </p>
                     <ul>
                       {receipt.files.map((f) => (
                         <li key={f}>

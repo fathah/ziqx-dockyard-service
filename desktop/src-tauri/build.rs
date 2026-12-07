@@ -47,6 +47,8 @@ fn main() {
             "setup_install",
             "setup_resume",
             "setup_cancel",
+            "open_terminal_window",
+            "terminal_window_context",
             "terminal_connect",
             "terminal_start",
             "terminal_input",

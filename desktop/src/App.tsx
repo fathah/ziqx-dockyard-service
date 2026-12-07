@@ -1,4 +1,4 @@
-import PrepareAppContainer from "./PrepareAppContainer";
+import LocalManagementReview from "./LocalManagementReview";
 import Button from "./Button";
 import AppSettings from "./AppSettings";
 import { version as desktopVersion } from "../package.json";
@@ -77,7 +77,6 @@ import JobsTable from "./JobsTable";
 import CopyButton from "./CopyButton";
 import DomainConnection from "./DomainConnection";
 import { ConnectionHealth } from "./ServerRepair";
-import TerminalPage, { type ShellRequest } from "./TerminalPage";
 import { ProviderDomains } from "./DomainProviders";
 import Help from "./Help";
 import Accordion from "./Accordion";
@@ -88,7 +87,6 @@ import dockyardIcon from "../src-tauri/icons/icon.png";
 import type {
   Environment,
   Inventory,
-  MigrationAssessment,
   Job,
   Pending,
   Project,
@@ -105,8 +103,7 @@ type Page =
   | "domains"
   | "inventory"
   | "audit"
-  | "security"
-  | "terminal";
+  | "security";
 type Modal =
   | { kind: "create"; appID?: string }
   | {
@@ -125,7 +122,6 @@ const nav = [
   { id: "domains", label: "Domains", icon: Globe2 },
   { id: "inventory", label: "VPS inventory", icon: Database },
   { id: "audit", label: "Audit trail", icon: History },
-  { id: "terminal", label: "Terminal", icon: Terminal },
 ] as const;
 const environments: Environment[] = ["production", "staging", "development"];
 const labels: Record<Environment, string> = {
@@ -447,7 +443,6 @@ function App() {
   const switchInProgress = useRef(false);
   const [page, setPage] = useState<Page>("projects");
   const [initialServerTab, setInitialServerTab] = useState<ServerDetailsTab>("connection");
-  const [shellRequest, setShellRequest] = useState<ShellRequest | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [inventory, setInventory] = useState<Inventory | null>(null);
   const [jobs, setJobs] = useState<Job[]>([]);
@@ -512,7 +507,6 @@ function App() {
     setSettingsOpen(false);
     setSelected(null);
     setInitialServerTab("connection");
-    setShellRequest(null);
     setLockedServers(null);
     setSavedServers([]);
     setSavedServerError("");
@@ -891,6 +885,11 @@ function App() {
     shownProjects.length +
     (shownInventory?.projects.filter((p) => !p.managed).length ?? 0);
   const busy = authBusy || loading;
+  function openTerminal(request?: api.ShellRequest) {
+    if (api.native && session.unlocked && activeServer && !switching) {
+      void api.openTerminalWindow(activeServer, request).catch(report);
+    }
+  }
   const initialWorkspaceLoading = !preview && loading && !updated;
   const lockScreen = (
     <LockedScreen
@@ -918,11 +917,7 @@ function App() {
         <div
           key={activeServer ?? "workspace"}
           inert={switching}
-          className={
-            page === "terminal" && canUse
-              ? "app-shell terminal-layout"
-              : "app-shell"
-          }
+          className="app-shell"
         >
           <aside className="sidebar">
             <div className="brand">
@@ -1094,22 +1089,7 @@ function App() {
                 </Button>
               </div>
             )}
-            <div
-              className={
-                page === "terminal" && canUse
-                  ? "content content-terminal"
-                  : "content"
-              }
-            >
-              {canUse && (
-                <TerminalPage
-                  visible={page === "terminal"}
-                  native={api.native && !preview}
-                  server={session.profile?.server_ip}
-                  request={shellRequest}
-                  report={report}
-                />
-              )}
+            <div className="content">
               {page === "security" ? (
                 <Security
                   initialTab={initialServerTab}
@@ -1162,7 +1142,7 @@ function App() {
                   setup={() => setSetupDialog({})}
                   explore={() => setPreview(true)}
                 />
-              ) : page === "terminal" ? null : project ? (
+              ) : project ? (
                 <ProjectDetail
                   key={project.id + String(preview)}
                   project={project}
@@ -1195,7 +1175,7 @@ function App() {
                   openShell={
                     api.native && !preview && session.profile?.server_ip
                       ? (s) => {
-                          setShellRequest({
+                          openTerminal({
                             composeProject:
                               project.adoption?.compose_project ??
                               `dy-${session.profile!.server_id}-${project.id}-${s.slot}`,
@@ -1204,7 +1184,6 @@ function App() {
                             service: s.name,
                             nonce: Date.now(),
                           });
-                          setPage("terminal");
                         }
                       : undefined
                   }
@@ -1300,23 +1279,33 @@ function App() {
                 />
               )}
             </div>
-            {page !== "terminal" && (
-              <footer className="footer">
-                <span>
-                  <span className="tiny-mark">D</span>DOCKYARD{" "}
-                  <span className="footer-dot">/</span> Service manager.
-                </span>
-                <span>
-                  {preview
-                    ? "Read-only preview"
-                    : updated
-                      ? `Last read ${ago(updated)}`
-                      : "Awaiting private connection"}
-                  <span className="footer-dot">·</span>v{desktopVersion}
-                </span>
-              </footer>
-            )}
+            <footer className="footer">
+              <span>
+                <span className="tiny-mark">D</span>DOCKYARD{" "}
+                <span className="footer-dot">/</span> Service manager.
+              </span>
+              <span>
+                {preview
+                  ? "Read-only preview"
+                  : updated
+                    ? `Last read ${ago(updated)}`
+                    : "Awaiting private connection"}
+                <span className="footer-dot">·</span>v{desktopVersion}
+              </span>
+            </footer>
           </main>
+          {api.native && session.unlocked && !preview && !locked && (
+            <Button
+              type="button"
+              className="button primary terminal-launcher"
+              disabled={switching}
+              aria-label="Open terminal in a new window"
+              title="Open terminal window"
+              onClick={() => openTerminal()}
+            >
+              <Terminal size={21} aria-hidden="true" />
+            </Button>
+          )}
           {settingsOpen && !locked && (
             <AppSettings
               enabled={api.native && !preview && session.unlocked}
@@ -3004,284 +2993,6 @@ function ObservedProjectDetail({
         />
       )}
     </>
-  );
-}
-const migrationLabels: Record<string, string> = {
-  INVENTORY_FRESH: "Refresh VPS inventory and resolve scan warnings.",
-  SOURCE_PRESENT: "Restore the project folder before enabling management.",
-  SOURCE_METADATA_COMPLETE: "Resolve Compose metadata warnings.",
-  SINGLE_COMPOSE_FILE:
-    "Multiple Compose files or overrides need a reviewed merge.",
-  PROJECT_ID_SUPPORTED: "Project name must fit Dockyard's naming rules.",
-  NO_MANUAL_CADDY_CUTOVER:
-    "A live Caddy route needs a reviewed traffic switch.",
-  NO_EXISTING_PUBLISHED_PORTS:
-    "A live published port needs a replacement port and traffic switch.",
-  APPROVED_TEMPLATES_CONFIGURED:
-    "This VPS needs approved deployment templates before it can manage this stack.",
-  SOURCE_FILE_TRUSTED:
-    "The Compose file and its parent folders need safe root ownership.",
-  SOURCE_FILE_READABLE: "The Compose file could not be read safely.",
-  APP_TEMPLATE_UNAMBIGUOUS:
-    "The app image must match exactly one approved template and use a digest.",
-  COMPOSE_POLICY_COMPATIBLE:
-    "Convert unsupported Compose settings to Dockyard's secure subset.",
-  STATELESS_STACK: "Persistent volumes need a separate data migration plan.",
-};
-function localManagementCheckError(error: string) {
-  if (error.includes("HTTP_404: NOT_FOUND")) {
-    return "Update the Dockyard service on this VPS to check existing projects for local management.";
-  }
-  if (error.includes("HTTP_404: PROJECT_NOT_FOUND")) {
-    return "This project is no longer in the VPS inventory. Refresh the inventory and try again.";
-  }
-  if (error.includes("SESSION_LOCKED")) {
-    return "Your session locked. Unlock with Touch ID, then try again.";
-  }
-  return "Dockyard could not check the local stack. Check the server connection and try again.";
-}
-function LocalManagementReview({
-  project,
-  serverName,
-  serverAccount,
-  preview,
-  close,
-  openServerDetails,
-  browseDatabases,
-  perform,
-}: {
-  project: Inventory["projects"][number];
-  serverName: string;
-  serverAccount?: string;
-  preview: boolean;
-  close: () => void;
-  openServerDetails: () => void;
-  browseDatabases?: () => void;
-  perform: (mutation: unknown) => Promise<void>;
-}) {
-  const [assessment, setAssessment] = useState<MigrationAssessment | null>(
-    null,
-  );
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [preparedService, setPreparedService] = useState("");
-  const [revision, setRevision] = useState(0);
-  useEffect(() => {
-    if (preview) return;
-    let active = true;
-    setAssessment(null);
-    setError("");
-    api
-      .read<MigrationAssessment>({ kind: "migration", project: project.id })
-      .then((value) => {
-        if (active) setAssessment(value);
-      })
-      .catch((cause) => {
-        if (active) setError(String(cause));
-      });
-    return () => {
-      active = false;
-    };
-  }, [preview, project.id, revision]);
-  const messages: Record<string, string> = {
-    PROJECT_DIRECTORY_EXISTS:
-      "The snapshot folder already exists. Check that folder on the VPS before retrying; Dockyard will not overwrite it.",
-    APP_ENVIRONMENT_EXISTS:
-      "This application's production environment is already managed. Open that project instead.",
-    PROJECT_EXISTS:
-      "This project is already managed. Close this dialog and refresh Projects.",
-    RECOVERY_REQUIRED:
-      "A previous server operation needs recovery. Review its details in Deployments before enabling management.",
-    MIGRATION_UNAVAILABLE:
-      "Update the VPS service from Server details to enable adoption.",
-    MIGRATION_CONTAINERS_NOT_FOUND:
-      "Docker could not confirm any containers for this project folder. Local management requires an existing Compose stack.",
-    MIGRATION_COMPOSE_IDENTITY_UNKNOWN:
-      "The containers do not identify one Compose project and folder. Review their Compose labels before adoption.",
-    MIGRATION_SERVICE_MISMATCH:
-      "Docker’s containers and the services in this Compose file differ. Review the missing services to enable management.",
-    MIGRATION_SOURCE_UNSAFE:
-      "A Compose file is linked, outside the project folder, or too large. Use regular files inside the project folder.",
-    MIGRATION_SOURCE_UNREADABLE:
-      "Dockyard could not read the existing Compose files. Check their location and access on the VPS.",
-    COMPOSE_VALIDATION_FAILED:
-      "Docker could not validate the existing Compose configuration. Check its YAML and required environment values.",
-    DOCKER_UNAVAILABLE:
-      "Docker could not be reached. Check the Docker service in Server details.",
-    PROJECT_ID_SUPPORTED:
-      "The project folder name must use lowercase letters, numbers and hyphens, starting with a letter.",
-  };
-  const blocked =
-    assessment?.checks.filter((c) => c.status === "blocked") ?? [];
-  const oldServer = !!assessment && assessment.strategy !== "adopt_in_place";
-  const containerCheckBlocked = blocked.some(
-    ({ code }) => code === "MIGRATION_CONTAINERS_NOT_FOUND" || code === "MIGRATION_SERVICE_MISMATCH",
-  );
-  return (
-    <div className="modal-backdrop">
-      <section
-        className="modal wide migration-modal operation-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="local-management-title"
-      >
-        <div className="modal-heading">
-          <div>
-            <span className="eyebrow">Local project management</span>
-            <h2 id="local-management-title">Manage {project.name} on {serverName}</h2>
-          </div>
-          <Button
-            type="button"
-            className="icon-button"
-            disabled={busy}
-            aria-label="Close"
-            onClick={close}
-          >
-            <X size={19} />
-          </Button>
-        </div>
-        <div className="wizard-body">
-          <p>
-            This check determines whether Dockyard can deploy and control the
-            existing Compose project on {serverName}.
-          </p>
-          {preview && (
-            <div className="alert pending">
-              Connect to your VPS to check this project.
-            </div>
-          )}
-          {error && (
-            <div className="alert error" role="alert">
-              {error.includes("MIGRATION_SOURCE_CHANGED")
-                ? "The stack changed since this review. Check the containers again before enabling management."
-                : error.includes("SCOPE_REQUIRED") ||
-                    error.includes("COMPOSE_ACCESS_REQUIRED")
-                  ? "Enable Compose management in Server details, then try again."
-                  : (messages[error.split(": ").at(-1) ?? ""] ??
-                    localManagementCheckError(error))}
-            </div>
-          )}
-          {!preview && !error && !assessment && (
-            <SkeletonRows count={3} label="Checking existing stack" />
-          )}
-          {oldServer && (
-            <div className="alert pending">
-              Update the VPS service to version 0.4.0 or later to enable local project management.
-            </div>
-          )}
-          {preparedService && <p className="migration-success" role="status"><strong>{preparedService}</strong> was created and verified stopped on {serverName}.</p>}
-          {!oldServer && assessment && (
-            <>
-              {assessment.execution_available ? (
-                <div className="migration-result">
-                  <strong>
-                    Ready to manage · {assessment.service_count} services
-                  </strong>
-                  <Check size={20} />
-                </div>
-              ) : (
-                blocked.map((check) => (
-                  <div className="alert pending" key={check.code}>
-                    <span>
-                      {messages[check.code] ??
-                        migrationLabels[check.code] ??
-                        "The stack could not be verified. Check the server connection and try again."}
-                    </span>
-                  </div>
-                ))
-              )}
-              {serverAccount && !preview && blocked.some((c) => c.code === "MIGRATION_SERVICE_MISMATCH") && (
-                <PrepareAppContainer account={serverAccount} server={serverName} project={project.id} busy={busy} setBusy={setBusy}
-                  prepared={(name) => { setPreparedService(name); setRevision((n) => n + 1); }} />
-              )}
-              {containerCheckBlocked && (
-                <details>
-                  <summary>Check the database copy</summary>
-                  <p>
-                    Destination setup starts only PostgreSQL. The app container
-                    can still be pending after a successful restore. To check
-                    the restore, open <strong>{project.name} → Migrate → Database</strong> on the source server.
-                  </p>
-                  {browseDatabases && (
-                    <Button type="button" className="button small" onClick={browseDatabases}>
-                      <Database size={14} /> Browse databases on {serverName}
-                    </Button>
-                  )}
-                </details>
-              )}
-              {assessment.execution_available && (
-                <p>
-                  Enabling management saves the current configuration and gives
-                  you deployment controls and logs. Future redeployments use a
-                  single instance and may briefly interrupt service.
-                </p>
-              )}
-            </>
-          )}
-        </div>
-        <div className="modal-footer">
-          <Button
-            type="button"
-            className="button"
-            disabled={busy}
-            onClick={close}
-          >
-            Close
-          </Button>
-          {assessment?.execution_available &&
-          assessment.source_sha256 &&
-          !oldServer ? (
-            <Button
-              type="button"
-              className="button primary"
-              disabled={busy || preview || !!error}
-              onClick={async () => {
-                setBusy(true);
-                setError("");
-                try {
-                  await perform({
-                    action: "migrate",
-                    project: project.id,
-                    source_sha256: assessment.source_sha256,
-                  });
-                  close();
-                } catch (e) {
-                  setError(String(e));
-                } finally {
-                  setBusy(false);
-                }
-              }}
-            >
-              <Fingerprint size={18} />
-              {busy ? "Enabling management…" : "Enable management with Touch ID"}
-            </Button>
-          ) : null}
-          {(oldServer ||
-            error.includes("HTTP_404") ||
-            error.includes("SCOPE_REQUIRED") ||
-            error.includes("COMPOSE_ACCESS_REQUIRED")) && (
-            <Button
-              type="button"
-              className="button primary"
-              disabled={busy}
-              onClick={openServerDetails}
-            >
-              Server details <ArrowRight size={15} />
-            </Button>
-          )}
-          {!preview && (error || (!oldServer && blocked.length > 0)) && (
-            <Button
-              type="button"
-              className="button"
-              disabled={busy}
-              onClick={() => setRevision((n) => n + 1)}
-            >
-              Recheck project <RefreshCw size={15} />
-            </Button>
-          )}
-        </div>
-      </section>
-    </div>
   );
 }
 function InventoryView({

@@ -1,6 +1,17 @@
 import { Box, Database, Globe } from "lucide-react";
 import type { Project, Service } from "./types";
 
+export function isPostgresImage(image = "") {
+  const repository = image.split("@")[0].split("/").pop()?.split(":")[0];
+  return [
+    "postgres",
+    "postgresql",
+    "postgis",
+    "pgvector",
+    "timescaledb",
+  ].includes(repository ?? "");
+}
+
 export function routedService(project: Project): string | undefined {
   const routes = new Set(
     [
@@ -42,18 +53,7 @@ export default function MigrationServicePicker({
       </legend>
       <div>
         {services.map((entry) => {
-          const image = (entry.image || "")
-            .split("@")[0]
-            .split("/")
-            .pop()
-            ?.split(":")[0];
-          const database = [
-            "postgres",
-            "postgresql",
-            "postgis",
-            "pgvector",
-            "timescaledb",
-          ].includes(image ?? "");
+          const database = isPostgresImage(entry.image);
           const Icon = database
             ? Database
             : entry.name === routed

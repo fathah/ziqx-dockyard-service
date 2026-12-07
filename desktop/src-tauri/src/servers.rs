@@ -346,7 +346,7 @@ pub async fn server_remove(c: State<'_, Control>, id: String) -> Result<(), Stri
 }
 
 #[tauri::command]
-pub async fn server_switch(c: State<'_, Control>, id: String) -> Result<Value, String> {
+pub async fn server_switch(app: tauri::AppHandle, c: State<'_, Control>, id: String) -> Result<Value, String> {
     let _gate = c.server_gate.lock().await;
     let generation = c.generation.load(Ordering::SeqCst);
     {
@@ -374,7 +374,10 @@ pub async fn server_switch(c: State<'_, Control>, id: String) -> Result<Value, S
     let mut directory = Directory::load()?;
     directory.select(&next.account)?;
     directory.save()?;
-    publish_switch(&c, &mut inner, next)
+    let result = publish_switch(&c, &mut inner, next)?;
+    drop(inner);
+    crate::terminal_window::retire_stale(&c, &app);
+    Ok(result)
 }
 
 fn session_view(session: &Session) -> Value {
@@ -397,7 +400,7 @@ fn publish_switch(c: &Control, inner: &mut Inner, mut next: Session) -> Result<V
             Ordering::SeqCst,
         )
         .map_err(|_| "SESSION_LOCKED")?;
-    c.terminal.lock().expect("terminal poisoned").take();
+    c.terminal.lock().expect("terminal poisoned").handle.take();
     c.away.lock().expect("focus timer poisoned").hold = None;
     next.generation = next_generation;
     let result = session_view(&next);

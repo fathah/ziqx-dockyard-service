@@ -2,14 +2,18 @@ import React from "react";
 import { createRoot } from "react-dom/client";
 import { Toaster } from "react-hot-toast";
 import App from "./App";
+import { isTauri } from "@tauri-apps/api/core";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import "./style.css";
 import "./macos.css";
+const terminalWindow = isTauri() && getCurrentWebviewWindow().label.startsWith("terminal-");
+const TerminalWindow = React.lazy(() => import("./TerminalWindow"));
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <App />
+    {terminalWindow ? <React.Suspense fallback={null}><TerminalWindow /></React.Suspense> : <App />}
     <Toaster
       position="bottom-right"
-      containerStyle={{ bottom: 24, right: 24 }}
+      containerStyle={{ bottom: "var(--toast-bottom, 24px)", right: 24 }}
       toastOptions={{
         duration: 5000,
         style: {

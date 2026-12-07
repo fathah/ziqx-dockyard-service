@@ -29,6 +29,12 @@ sudo install -o root -g root -m 0755 dockyardctl-linux-amd64 /usr/local/bin/dock
 
 Then follow [installation and credentials](INSTALL.md). The daemon requires Linux/root, Docker Compose, Caddy and private policy/credentials before it can start. The downloaded operator client runs as a regular user with its authorized credentials.
 
+## Desktop 0.1.33 · backend 0.7.53
+
+- The terminal icon at the bottom right of every unlocked workspace page opens a separate Mac window. The same window hosts service shells. Closing it returns you to your workspace. Locking Dockyard or switching servers closes the terminal session.
+- Destination project setup lists each container and its status with one action to create the selected app container. Expand **Details** to see the folder and image.
+- Migration shows when the app files have reached private staging and explains when the destination project appears in Projects.
+
 ## Desktop 0.1.32 · backend 0.7.53
 
 - After Migration sets up the destination’s Compose PostgreSQL service, **Manage on this server** can review a missing app, create its container stopped and recheck the project. The destination migrator verifies the Compose and environment files, previews the single-container change, and checks PostgreSQL’s container and mounted volume afterward.
