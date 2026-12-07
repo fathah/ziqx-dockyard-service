@@ -1,6 +1,6 @@
-"""Run the bundled helper over pinned SSH between two disposable Ubuntu fixtures.
+"""Run the release helper over pinned SSH between two disposable Ubuntu fixtures.
 
-Requires the desktop Ubuntu bundle (npm run server:bundle) and the existing
+Requires a linux/amd64 bin/linux/dockyard-migrator (make linux-build on amd64) and the existing
 dockyard-ssh-fixture:local image. Does not use any enrollment or host mounts.
 
 For the legacy PostgreSQL path, build the postgres-fixture target from
@@ -22,8 +22,9 @@ import unittest
 import uuid
 
 ROOT = Path(__file__).resolve().parents[3]
-RESOURCES = ROOT / "desktop/src-tauri/resources/ubuntu"
-SCRIPT = (ROOT / "desktop/updater/migrator.py").read_text()
+FIXTURE_BINARY = ROOT / "bin/linux/dockyard-migrator"
+RELEASE_SCRIPT = (ROOT / "desktop/updater/release_asset.py").read_text()
+SCRIPT = RELEASE_SCRIPT + "\n" + (ROOT / "desktop/updater/migrator.py").read_text()
 PG_REHEARSAL = os.getenv("DOCKYARD_TEST_SSH_DATABASES") == "1"
 IMAGE = "dockyard-ssh-postgres-fixture:local" if PG_REHEARSAL else "dockyard-ssh-fixture:local"
 
@@ -88,9 +89,8 @@ state.chmod(0o600)
 
 class MigrationSSHTest(unittest.TestCase):
     def test_install_stage_verify_and_detect_damage(self):
-        binary = (RESOURCES / "dockyard-migrator").read_bytes()
-        digest = json.loads((RESOURCES / "manifest.json").read_text())["dockyard_migrator_sha256"]
-        self.assertEqual(hashlib.sha256(binary).hexdigest(), digest)
+        digest = hashlib.sha256(FIXTURE_BINARY.read_bytes()).hexdigest()
+        commit = "a" * 40
         with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as clean:
             folder = Path(tmp)
             key = folder / "key"
@@ -123,7 +123,31 @@ class MigrationSSHTest(unittest.TestCase):
                 hosts[role] = (name, port, pin)
                 host_key = base64.b64decode(pub.stdout.split()[1])
                 ssh_pin = base64.b64encode(hashlib.sha256(host_key).digest()).decode().rstrip("=")
-                native_peers[role] = dict(port=int(port), ssh_pin="SHA256:" + ssh_pin, tls_pin=pin)
+                native_peers[role] = dict(port=int(port), ssh_pin="SHA256:" + ssh_pin, tls_pin=pin, migrator_sha256=digest)
+
+                # A private HTTPS release origin inside each disposable server.
+                # The production URL builder, TLS client and checksum code run unchanged.
+                test_cert, test_key = folder / "github.crt", folder / "github.key"
+                if not test_cert.exists():
+                    run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                        "-subj", "/CN=github.com", "-addext", "subjectAltName=DNS:github.com",
+                        "-keyout", str(test_key), "-out", str(test_cert))
+                run("docker", "cp", str(test_cert), name + ":/fixture/github.crt")
+                run("docker", "cp", str(test_key), name + ":/fixture/github.key")
+                asset = "/fixture/releases/fathah/ziqx-dockyard-service/releases/download/release-" + commit + "/dockyard-migrator-linux-amd64"
+                run("docker", "exec", name, "sh", "-ec",
+                    "echo '127.0.0.1 github.com' >> /etc/hosts; "
+                    "mkdir -p /usr/lib/ssl; cat /fixture/github.crt >> /usr/lib/ssl/cert.pem; "
+                    "mkdir -p " + str(Path(asset).parent) + "; echo partial > " + asset)
+                run("docker", "exec", "-d", name, "python3", "-c", """
+import http.server, os, ssl
+os.chdir('/fixture/releases')
+server = http.server.HTTPServer(('127.0.0.1', 443), http.server.SimpleHTTPRequestHandler)
+tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+tls.load_cert_chain('/fixture/github.crt', '/fixture/github.key')
+server.socket = tls.wrap_socket(server.socket, server_side=True)
+server.serve_forever()
+""")
 
             def command(role, op, *args, data=None, check=True, pin=None):
                 _, port, enrolled_pin = hosts[role]
@@ -141,18 +165,26 @@ class MigrationSSHTest(unittest.TestCase):
             initial = live_state()
             for role in hosts:
                 self.assertEqual(json.loads(command(role, "check").stdout)["state"], "setup_required")
-                denied = command(role, "setup", pin="0"*64, data=b"", check=False)
+                denied = command(role, "setup", commit, pin="0"*64, check=False)
                 self.assertIn(b"MIGRATION_IDENTITY", denied.stderr)
-                self.assertIn(b"MIGRATION_BINARY_INVALID", command(role, "setup", data=b"partial", check=False).stderr)
-                self.assertEqual(json.loads(command(role, "setup", data=binary).stdout)["state"], "ready")
-                self.assertEqual(json.loads(command(role, "check").stdout)["state"], "ready")
+                self.assertIn(b"MIGRATION_BINARY_INVALID", command(role, "setup", commit, check=False).stderr)
+                run("docker", "cp", str(FIXTURE_BINARY), hosts[role][0] + ":" + asset)
+                self.assertEqual(json.loads(command(role, "check").stdout)["state"], "setup_required")
 
-            # A selected host must reject a folder it never set up, even with a
-            # well-formed confirmation. Both commands traverse the shipped wrapper.
-            for op, args in (("app-plan", ()), ("app-prepare", ("1" * 64,))):
-                denied = command("new", op, "existing-unprepared", *args, check=False)
-                self.assertNotEqual(denied.returncode, 0)
-                self.assertIn(b"MIGRATION_DB_APP_FOLDER", denied.stderr)
+            # The server updater uses the same pinned download on its own private stage.
+            name = hosts["new"][0]
+            attempt = uuid.uuid4().hex
+            stage = "/var/lib/dockyard-desktop-updates/" + attempt
+            run("docker", "exec", name, "mkdir", "-p", stage)
+            def stage_release(digest):
+                return run("docker", "exec", "-i", name, "python3", "-", attempt, commit, "dockyard", digest,
+                           data=(RELEASE_SCRIPT + "\nprint(stage_update(*sys.argv[1:]))").encode()).stdout.strip()
+            self.assertEqual(stage_release(digest), b"unavailable")
+            run("docker", "exec", name, "cp", asset, str(Path(asset).with_name("dockyard-linux-amd64")))
+            self.assertEqual(stage_release("0" * 64), b"mismatch")
+            self.assertEqual(run("docker", "exec", name, "ls", "-A", stage).stdout.strip(), b"")
+            self.assertEqual(stage_release(digest), b"ready")
+            self.assertEqual(run("docker", "exec", name, "sha256sum", stage + "/dockyard").stdout.split()[0], digest.encode())
 
             native = sp.run(["cargo", "test", "--locked", "--manifest-path", str(ROOT / "desktop/src-tauri/Cargo.toml"),
                              "migration_prepare::tests::pinned_ssh_relay", "--", "--ignored", "--exact"],
@@ -160,6 +192,13 @@ class MigrationSSHTest(unittest.TestCase):
                             capture_output=True, text=True, timeout=600)
             self.assertEqual(native.returncode, 0, native.stdout + native.stderr)
             self.assertIn("1 passed", native.stdout)
+            # A selected host must reject a folder it never set up, even with a
+            # well-formed confirmation. Both commands traverse the shipped wrapper.
+            for op, args in (("app-plan", ()), ("app-prepare", ("1" * 64,))):
+                denied = command("new", op, "existing-unprepared", *args, check=False)
+                self.assertNotEqual(denied.returncode, 0)
+                self.assertIn(b"MIGRATION_DB_APP_FOLDER", denied.stderr)
+
             choice = ("old", "new", "site", "web")
             receipt = json.loads(command("old", "fingerprint", *choice).stdout)
             transfer = (*choice, receipt["digest"])

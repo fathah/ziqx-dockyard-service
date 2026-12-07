@@ -188,6 +188,8 @@
   justify-self: start;
 }
 .migration-readiness li p {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
   color: #963d2f;
 }
 .migration-ok,

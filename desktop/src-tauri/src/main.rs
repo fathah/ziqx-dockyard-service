@@ -1477,11 +1477,14 @@ async fn server_update_apply(
     app: tauri::AppHandle,
     c: State<'_, Control>,
     expected: updater::Preview,
+    on_progress: tauri::ipc::Channel<String>,
 ) -> Result<String, String> {
     let (ssh, lease) = terminal_authority(&c).await?;
     native_task(&c, move || {
         lease.check()?;
-        updater::apply(&app, &ssh, &expected)
+        updater::apply(&app, &ssh, &expected, |message| {
+            let _ = on_progress.send(message);
+        })
     })
     .await
 }
@@ -1780,6 +1783,7 @@ fn main() {
             server_update_apply,
             clean_dangling_images,
             migration_prepare::create_stopped_stack,
+            migration_prepare::folder_compose,
             server_access_check,
             server_access_prepare,
             server_repair_preview,

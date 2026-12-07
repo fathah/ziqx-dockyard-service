@@ -205,3 +205,10 @@
     padding-inline: 8px;
   }
 }
+
+.provider-dialog.folder-compose-editor {
+  width: min(900px, calc(100vw - 32px));
+}
+.folder-compose-editor .cm-scroller {
+  max-height: 55vh;
+}

@@ -10,6 +10,10 @@ import sys
 import tempfile
 from pathlib import Path
 
+# Desktop prepends release_asset.py to the single SSH bootstrap command.
+if "fetch_release_asset" not in globals():
+    from release_asset import fetch_release_asset, ReleaseUnavailable, ReleaseMismatch
+
 MANAGED = Path("/usr/local/lib/dockyard-migrators")
 STANDARD = Path("/usr/local/bin/dockyard-migrator")
 POLICY = Path("/etc/dockyard/config.json")
@@ -63,23 +67,20 @@ def matches(path, expected):
     return h.hexdigest() == expected
 
 
-def install(expected, stream):
+def install(expected, commit):
+    if not re.fullmatch(r"[a-f0-9]{40}", commit):
+        raise Blocked("MIGRATION_REQUEST_INVALID")
     trusted(MANAGED.parent, directory=True)
     MANAGED.mkdir(mode=0o700, exist_ok=True)
     trusted(MANAGED, directory=True)
     target = MANAGED / expected
-    # No rename over an existing helper. Concurrent installers can publish only
-    # the identical verified bytes. Failed uploads never become executable.
+    # Concurrent installs may publish only complete, identical binaries.
     with tempfile.NamedTemporaryFile(dir=MANAGED) as f:
-        h = hashlib.sha256()
-        size = 0
-        while chunk := stream.read(65536):
-            size += len(chunk)
-            if size > MAX_BINARY:
-                raise Blocked("MIGRATION_BINARY_INVALID")
-            h.update(chunk)
-            f.write(chunk)
-        if h.hexdigest() != expected:
+        try:
+            fetch_release_asset(commit, "dockyard-migrator", expected, f, MAX_BINARY)
+        except ReleaseUnavailable:
+            raise Blocked("MIGRATION_DOWNLOAD_FAILED")
+        except ReleaseMismatch:
             raise Blocked("MIGRATION_BINARY_INVALID")
         f.flush()
         os.fchmod(f.fileno(), 0o700)
@@ -98,8 +99,103 @@ def install(expected, stream):
     return target
 
 
+def edit_folder_compose(config, folder, filename, expected, stream):
+    import fcntl
+    import sqlite3
+    import subprocess
+    from contextlib import closing
+
+    names = [base + suffix for base in ("compose", "docker-compose")
+             for suffix in (".yml", ".yaml", ".override.yml", ".override.yaml")]
+    dotenv = filename == ".env"
+    missing = dotenv and expected == "absent"
+    if (not re.fullmatch(r"[a-z][a-z0-9-]{0,47}", folder) or (not dotenv and filename not in names) or
+            ".override." in filename or (expected != "read" and not missing and not re.fullmatch("[a-f0-9]{64}", expected))):
+        raise Blocked("MIGRATION_REQUEST_INVALID")
+    directory = Path(config["projects_root"]) / folder
+    state = Path(config["state_dir"])
+    for path in (directory, state):
+        if not path.is_absolute() or ".." in path.parts:
+            raise Blocked("MIGRATION_FILE_UNSAFE")
+        trusted(path, directory=True)
+    lock = os.open(state, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Blocked("PROJECT_BUSY")
+        database = state / "state.db"
+        trusted(database)
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=2)) as conn:
+            for (data,) in conn.execute("SELECT data FROM projects"):
+                project = json.loads(data)
+                if folder in (project["id"], project.get("storage_folder"),
+                              (project.get("adoption") or {}).get("source_name")):
+                    raise Blocked("FOLDER_COMPOSE_IN_USE")
+        result = subprocess.run(
+            ["docker", "--host", "unix:///var/run/docker.sock", "ps", "-aq", "--filter",
+             "label=com.docker.compose.project.working_dir=" + str(directory)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15,
+        )
+        if result.returncode:
+            raise Blocked("FOLDER_COMPOSE_DOCKER")
+        if result.stdout.strip():
+            raise Blocked("FOLDER_COMPOSE_IN_USE")
+        manifests = [name for name in names if os.path.lexists(directory / name)]
+        if len(manifests) != 1 or ".override." in manifests[0] or (not dotenv and manifests[0] != filename):
+            raise Blocked("MIGRATION_SOURCE_CHANGED")
+        path = directory / filename
+        info = trusted(path) if not dotenv or os.path.lexists(path) else None
+        limit = 64 << 10
+        if info and (info.st_nlink != 1 or info.st_size > limit):
+            raise Blocked("MIGRATION_FILE_UNSAFE")
+        data = path.read_bytes() if info else b""
+        digest = hashlib.sha256(data).hexdigest() if info else "absent"
+        if expected == "read":
+            return {"compose": data.decode("utf-8"), "sha256": digest}
+        if expected != digest:
+            raise Blocked("FOLDER_COMPOSE_CHANGED")
+        new = stream.read(limit + 1)
+        if len(new) > limit or (not new.decode("utf-8").strip() and not dotenv) or b"\x00" in new:
+            raise Blocked("FOLDER_COMPOSE_INVALID")
+        fd, candidate = tempfile.mkstemp(prefix=".dockyard-compose-", dir=directory)
+        try:
+            with os.fdopen(fd, "wb") as output:
+                output.write(new)
+                output.flush()
+                if info:
+                    os.fchown(output.fileno(), info.st_uid, info.st_gid)
+                os.fchmod(output.fileno(), 0o600 if dotenv else stat.S_IMODE(info.st_mode))
+                os.fsync(output.fileno())
+            if info:
+                if path.lstat().st_ctime_ns != info.st_ctime_ns or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+                    raise Blocked("FOLDER_COMPOSE_CHANGED")
+                os.replace(candidate, path)
+            else:
+                try:
+                    os.link(candidate, path)
+                except FileExistsError:
+                    raise Blocked("FOLDER_COMPOSE_CHANGED")
+            parent = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(parent)
+            finally:
+                os.close(parent)
+        finally:
+            Path(candidate).unlink(missing_ok=True)
+        return {"compose": new.decode("utf-8"), "sha256": hashlib.sha256(new).hexdigest()}
+    finally:
+        os.close(lock)
+
+
 def main(args):
     mode, digest, server, key, pin, *selection = args
+    if mode == "folder-compose":
+        identity(server, key, pin)
+        if len(selection) != 3:
+            raise Blocked("MIGRATION_REQUEST_INVALID")
+        print(json.dumps(edit_folder_compose(json.loads(POLICY.read_bytes()), *selection, sys.stdin.buffer)))
+        return
     volume_ops = {"volume-plan", "volume-scan", "volume-export", "volume-stage", "volume-verify"}
     db_ops = {
         "db-sources": [], "db-catalog": ["-endpoint"], "db-dumps": [],
@@ -134,8 +230,13 @@ def main(args):
     identity(server, key, pin)
     path = next((p for p in (MANAGED / digest, STANDARD) if matches(p, digest)), None)
     if mode == "setup":
-        # Consume the upload even if a concurrent setup installed it first.
-        path = install(digest, sys.stdin.buffer)
+        if len(selection) != 1 or not re.fullmatch(r"[a-f0-9]{40}", selection[0]):
+            raise Blocked("MIGRATION_REQUEST_INVALID")
+        if path is None:
+            try:
+                path = install(digest, selection[0])
+            except OSError:
+                raise Blocked("MIGRATION_INSTALL_STORAGE")
     if path is None:
         if mode == "check":
             print(json.dumps({"state": "setup_required", "server": server}))

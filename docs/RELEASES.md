@@ -29,6 +29,22 @@ sudo install -o root -g root -m 0755 dockyardctl-linux-amd64 /usr/local/bin/dock
 
 Then follow [installation and credentials](INSTALL.md). The daemon requires Linux/root, Docker Compose, Caddy and private policy/credentials before it can start. The downloaded operator client runs as a regular user with its authorized credentials.
 
+## Desktop 0.1.40 · backend 0.7.55
+
+The VPS downloads published Dockyard updates directly from GitHub and verifies each binary against its reviewed checksum. When the Mac supplies the files, the updater shows how much the VPS has acknowledged and reports the file and reason if the transfer stops.
+
+## Desktop 0.1.39 · backend 0.7.55
+
+Server updates show the current stage and binary upload percentage. Job-check failures identify SQLite and SSH errors separately. Background refresh reads two deployment jobs at a time.
+
+## Desktop 0.1.38 · backend 0.7.55
+
+**Manage → Edit .env** opens or creates the destination environment file before creating containers. The empty-stack dialog now explains the next action after a file is saved.
+
+## Desktop 0.1.37 · backend 0.7.55
+
+In an existing project folder with no containers, Manage now offers **Edit Compose**. Save the destination file and use **Create stopped containers** to review the services in the saved configuration. Preparation reports the name of an external network or volume Docker cannot inspect.
+
 ## Desktop 0.1.36 · backend 0.7.55
 
 - The VPS inventory reports CPU, memory and disk usage, container counts, and unhealthy or restarting containers by project.

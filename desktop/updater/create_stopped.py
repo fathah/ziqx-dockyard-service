@@ -63,7 +63,12 @@ def inventory(directory, project, compose_file):
 def preview_ok(output, allowed):
     completed = set()
     for line in output.decode().splitlines():
-        event = json.loads(line)
+        try:
+            event = json.loads(line)
+        except ValueError:
+            return False
+        if not isinstance(event, dict):
+            return False
         resource = event.get("id", "").removeprefix("DRY-RUN MODE -").strip()
         if (resource not in allowed or
             (event.get("status"), event.get("text")) not in
@@ -74,7 +79,7 @@ def preview_ok(output, allowed):
     return all(resource in completed for resource in allowed if resource.startswith("Container "))
 
 
-def prepare(name, expected_names, config_path=Path("/etc/dockyard/config.json")):
+def project_files(name, config_path=Path("/etc/dockyard/config.json")):
     if not re.fullmatch(r"[a-z][a-z0-9-]{0,47}", name):
         raise Blocked("files")
     config = json.loads(config_path.read_text())
@@ -91,6 +96,16 @@ def prepare(name, expected_names, config_path=Path("/etc/dockyard/config.json"))
     if os.path.lexists(directory / ".env"):
         trusted(directory / ".env")
     args = ["compose", "--project-directory", str(directory), "-f", str(file)]
+    return config, directory, file, args
+
+
+def service_names(name):
+    _, directory, _, args = project_files(name)
+    return docker([*args, "config", "--services"], directory, "config").decode().splitlines()
+
+
+def prepare(name, expected_names, config_path=Path("/etc/dockyard/config.json")):
+    config, directory, file, args = project_files(name, config_path)
     def model():
         return json.loads(docker([*args, "config", "--format", "json"], directory, "config"))
 
@@ -130,7 +145,13 @@ def prepare(name, expected_names, config_path=Path("/etc/dockyard/config.json"))
                     raise Blocked("mount")
         for section, kind in (("networks", "Network"), ("volumes", "Volume")):
             for key, resource in spec.get(section, {}).items():
-                if not resource.get("external"):
+                if resource.get("external"):
+                    external = resource.get("name", key)
+                    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", external):
+                        raise Blocked("unsupported")
+                    docker([kind.lower(), "inspect", "--format", "{{.Name}}", external],
+                           directory, "external-" + kind.lower() + ":" + external)
+                else:
                     if resource.get("driver_opts") or resource.get("driver") not in (None, "", "bridge" if kind == "Network" else "local"):
                         raise Blocked("unsupported")
                     allowed.add(kind + " " + resource.get("name", project + "_" + key))
@@ -145,7 +166,9 @@ def prepare(name, expected_names, config_path=Path("/etc/dockyard/config.json"))
                                   *args, "--dry-run", "--progress", "json", *create],
                                  cwd=directory, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                  stderr=subprocess.STDOUT, timeout=60)
-            if dry.returncode or not dry.stdout.strip() or not preview_ok(dry.stdout, allowed):
+            if dry.returncode:
+                raise Blocked("preview-exit")
+            if not dry.stdout.strip() or not preview_ok(dry.stdout, allowed):
                 raise Blocked("preview")
             docker([*args, *create], directory, "create", 120)
         after = inventory(directory, project, file)
@@ -158,8 +181,11 @@ def prepare(name, expected_names, config_path=Path("/etc/dockyard/config.json"))
 
 if __name__ == "__main__":
     try:
-        prepare(*sys.argv[1:])
-        print("created")
+        if sys.argv[2] == "services":
+            print(json.dumps(service_names(sys.argv[1])))
+        else:
+            prepare(*sys.argv[1:])
+            print("created")
     except Blocked as exc:
         print(str(exc))
     except (ValueError, KeyError, OSError, subprocess.TimeoutExpired):

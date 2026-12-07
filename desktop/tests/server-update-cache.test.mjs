@@ -249,3 +249,20 @@ test("an approved install finishing after lock retains its verified result and p
   assert.equal(checks, 1);
   assert.equal(installs, 1);
 });
+
+test("upload progress stays with its VPS and clears on failure", async () => {
+  const done = deferred();
+  const cache = createServerUpdateCache(async () => preview(), async (_, report) => {
+    report("Uploading dockyard… 40%");
+    await done.promise;
+    throw new Error("Upload interrupted");
+  });
+  const first = cache.entry("first");
+  const result = first.apply(preview());
+  assert.equal(first.snapshot().progress, "Uploading dockyard… 40%");
+  assert.equal(cache.entry("second").snapshot().progress, "");
+  done.resolve();
+  assert.equal(await result, false);
+  assert.equal(first.snapshot().progress, "");
+  assert.equal(first.snapshot().error, "Upload interrupted");
+});

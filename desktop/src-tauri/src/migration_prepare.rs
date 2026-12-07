@@ -1,17 +1,19 @@
 // Configuration is relayed between pinned SSH connections in native memory.
 // Only the verified receipt is serializable back to the webview.
 use crate::{
-    blocking_task, native, native_task, profile, protocol, servers, session, setup, terminal,
+    blocking_task, native, native_task, profile, protocol, servers, session, terminal,
     updater, Control, Enrollment,
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use ssh2::Session;
 use std::io::{Read, Write};
 use tauri::{AppHandle, State};
 use zeroize::Zeroizing;
 
-const BOOTSTRAP: &str = include_str!("../../updater/migrator.py");
+const BOOTSTRAP: &str = concat!(
+    include_str!("../../updater/release_asset.py"), "\n",
+    include_str!("../../updater/migrator.py")
+);
 const MAX_WIRE: usize = 12 << 20;
 
 struct Host {
@@ -76,6 +78,55 @@ async fn hosts(
     Ok((from, to, lease))
 }
 
+async fn unmanaged_compose(c: &State<'_, Control>, project: &str) -> Result<(String, String), String> {
+    let inventory = crate::read_api((*c).clone(), protocol::Read::Inventory {}).await?;
+    let entry = inventory["projects"].as_array().and_then(|projects| projects.iter().find(|p|
+        p["id"].as_str() == Some(project) && p["present"] == true && p["managed"] == false
+    )).ok_or("Refresh this server’s inventory and choose an unmanaged project.")?;
+    let folder = entry["name"].as_str().filter(|s| protocol::id(s)).ok_or("Invalid project folder.")?.to_owned();
+    if !project.starts_with("existing-") || entry["compose_files"].as_array().map(Vec::len) != Some(1) {
+        return Err("Choose a project with one Compose file.".into());
+    }
+    let filename = entry["compose_files"][0].as_str().ok_or("Invalid Compose filename.")?;
+    Ok((folder, filename.to_owned()))
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct FolderCompose {
+    compose: String,
+    sha256: String,
+}
+
+#[tauri::command]
+pub async fn folder_compose(
+    app: AppHandle,
+    c: State<'_, Control>,
+    server_account: String,
+    project: String,
+    expected: Option<String>,
+    compose: Option<String>,
+    dotenv: Option<bool>,
+) -> Result<FolderCompose, String> {
+    let _gate = c.server_gate.lock().await;
+    let (host, _, lease) = active_host(&c, &server_account).await?;
+    let (folder, filename) = unmanaged_compose(&c, &project).await?;
+    let dotenv = dotenv.unwrap_or(false);
+    let filename = if dotenv { ".env".to_owned() } else { filename };
+    if expected.is_some() != compose.is_some() || expected.as_ref().is_some_and(|s| !(hex_digest(s) || dotenv && s == "absent"))
+        || compose.as_ref().is_some_and(|s| (!dotenv && s.trim().is_empty()) || s.len() > 64 * 1024) {
+        return Err("Check the file contents and the 64 KiB size limit.".into());
+    }
+    native_task(&c, move || {
+        lease.check()?;
+        let verb = if compose.is_some() { "Save" } else { "Open" };
+        let ssh = updater::ssh(&app, host.identity()?, Some(&format!("{verb} {folder}/{filename} on {}", host.name)))?;
+        let bytes = remote(&ssh, &host, "folder-compose",
+            &[&folder, &filename, expected.as_deref().unwrap_or("read")],
+            compose.as_deref().map(str::as_bytes), 6 * 65536 + 256, &lease)?;
+        serde_json::from_slice(&bytes).map_err(|_| "Invalid response from the Compose editor.".into())
+    }).await
+}
+
 #[tauri::command]
 pub async fn create_stopped_stack(
     app: tauri::AppHandle,
@@ -85,29 +136,18 @@ pub async fn create_stopped_stack(
 ) -> Result<bool, String> {
     let _gate = c.server_gate.lock().await;
     let (host, _, lease) = active_host(&c, &server_account).await?;
-    let inventory = crate::read_api(c.clone(), protocol::Read::Inventory {}).await?;
-    let entry = inventory["projects"].as_array().and_then(|projects| projects.iter().find(|p|
-        p["id"].as_str() == Some(&project) && p["present"] == true && p["managed"] == false
-    )).ok_or("Refresh this server’s inventory and choose an unmanaged project.")?;
-    let folder = entry["name"].as_str().filter(|s| protocol::id(s)).ok_or("Invalid project folder.")?.to_owned();
-    if !project.starts_with("existing-") || entry["compose_files"].as_array().map(Vec::len) != Some(1) {
-        return Err("Choose a project with one Compose file.".into());
-    }
-    let mut services: Vec<String> = entry["services"].as_array().ok_or("No services found.")?
-        .iter().map(|s| s["name"].as_str().filter(|s| protocol::service_name(s))
-            .map(str::to_owned).ok_or("Invalid service name.")).collect::<Result<_, _>>()?;
-    services.sort();
-    if services.is_empty() { return Err("No services found.".into()); }
+    let (folder, _) = unmanaged_compose(&c, &project).await?;
     native_task(&c, move || {
         lease.check()?;
+        let ssh = updater::ssh(&app, host.identity()?, Some("Review stopped Compose containers"))?;
+        lease.check()?;
+        let services = updater::stopped_stack_services(&ssh, &folder)?;
         let server_ip = &host.identity()?.server_ip;
         let accepted = native::with_prompt(|| rfd::MessageDialog::new()
             .set_title("Create stopped containers?")
             .set_description(format!("Prepare {folder} on {} ({})?\n\nServices: {}\n\nDocker will pull missing images and create the containers and their Compose networks and volumes. The services will stay stopped.", host.name, server_ip, services.join(", ")))
             .set_buttons(rfd::MessageButtons::OkCancel).show());
         if accepted != rfd::MessageDialogResult::Ok { return Ok(false); }
-        lease.check()?;
-        let ssh = updater::ssh(&app, host.identity()?, Some("Create stopped Compose containers"))?;
         lease.check()?;
         updater::create_stopped_stack(&ssh, &folder, &services)?;
         Ok(true)
@@ -124,6 +164,10 @@ fn error_message(code: &str) -> &'static str {
     // SSH and the shell may print a warning before the helper's final code.
     // Only translate known codes. Remote stderr can contain private values.
     match code.trim().lines().last().unwrap_or("").trim() {
+        "FOLDER_COMPOSE_CHANGED" => "This file changed on the server. Reopen the editor to load the current version.",
+        "FOLDER_COMPOSE_IN_USE" => "This folder now belongs to a managed project or has containers. Recheck the project to continue.",
+        "FOLDER_COMPOSE_DOCKER" => "Docker could not check for existing containers on the destination.",
+        "FOLDER_COMPOSE_INVALID" => "Choose a UTF-8 Compose file of at most 64 KiB.",
         "MIGRATION_FOLDER_MISSING" => "This version of the project folder has no verified backup on the destination. Choose Copy project folder.",
         "MIGRATION_MONGO_PROTECTED" => "This folder contains MongoDB database files. Copy the database with Copy MongoDB. A live data directory needs a database-aware backup.",
         "MIGRATION_FOLDER_INSTALL" => "The verified folder backup is on the destination. Check the Projects folder permissions and available storage before retrying.",
@@ -137,10 +181,12 @@ fn error_message(code: &str) -> &'static str {
         "MIGRATION_DB_MONGO_CONFLICT" => "The destination database already contains different data. Choose a fresh destination database name in Copy options.",
         "MIGRATION_DB_MONGO_CONFIG" => "Prepare the project’s MongoDB container with its own /data/db volume and verify its initialization settings.",
         "MIGRATION_DB_MONGO_WAIT" => "MongoDB is initializing. Wait for the database service to finish starting, then retry.",
-        "MIGRATION_HOST_UNSUPPORTED" => "The bundled migrator requires a Linux x86-64 server and root SSH.",
+        "MIGRATION_HOST_UNSUPPORTED" => "The migration helper requires a Linux x86-64 server and root SSH.",
         "MIGRATION_HOST_UNSAFE" | "MIGRATION_STAGE_UNSAFE" => "The helper or staging directory has unsafe ownership, links, or permissions.",
         "MIGRATION_IDENTITY" => "The remote Dockyard identity does not match the selected enrollment.",
         "MIGRATION_ACCESS_REQUIRED" => "This enrollment needs server-wide Compose administration and permission to read environments.",
+        "MIGRATION_DOWNLOAD_FAILED" => "The VPS could not download the migration helper from GitHub. Check outbound HTTPS access to GitHub Releases and retry setup.",
+        "MIGRATION_INSTALL_STORAGE" => "The VPS could not stage the migration helper. Check free space and root write access under /usr/local/lib.",
         "MIGRATION_BINARY_INVALID" => "The helper checksum could not be verified.",
         "MIGRATION_HELPER_REQUIRED" => "Use Set up migrator on this server, then retry.",
         "MIGRATION_ENV_CHANGED" | "MIGRATION_RELEASE_CHANGED" => "The recorded Compose release or environment could not be verified.",
@@ -272,7 +318,11 @@ pub mod volumes;
 // Only local operations, typed transport errors and recognized helper codes go
 // into diagnostics. Remote stderr may contain paths, configuration or secrets.
 fn interrupted(host: &Host, mode: &str, step: &str, reason: impl std::fmt::Display) -> String {
-    format!("Connection to {} was interrupted. Check the migrator and verify the copy again.\n\nOperation: {mode}\nSSH step: {step}\nTransport: {reason}", host.name)
+    let advice = match mode {
+        "check" | "setup" => "Check server readiness again. If setup is still required, retry the helper installation.",
+        _ => "Check the migrator and verify the operation again.",
+    };
+    format!("Connection to {} was interrupted. {advice}\n\nOperation: {mode}\nSSH step: {step}\nTransport: {reason}", host.name)
 }
 
 fn helper_error(host: &Host, mode: &str, diagnostic: &str, status: Option<i32>) -> String {
@@ -301,10 +351,13 @@ fn open_remote(
     args: &[&str],
     lease: &terminal::Lease,
 ) -> Result<ssh2::Channel, String> {
-    let hash = updater::migrator_hash()?;
-    let fields = [mode, &hash, &host.id, &host.key, &host.pin];
+    // Editing an unmanaged Compose file runs entirely in the bootstrap.
+    let release = if mode == "folder-compose" { None } else { Some(updater::migrator_release()?) };
+    let hash = release.as_ref().map_or("unused", |(_, hash)| hash.as_str());
+    let setup_commit = release.as_ref().filter(|_| mode == "setup").map(|(commit, _)| commit.as_str());
+    let fields = [mode, hash, &host.id, &host.key, &host.pin];
     let mut command = format!("python3 -c '{}'", BOOTSTRAP.replace('\'', "'\\''"));
-    for arg in fields.iter().copied().chain(args.iter().copied()) {
+    for arg in fields.into_iter().chain(setup_commit).chain(args.iter().copied()) {
         if arg.is_empty()
             || !arg
                 .bytes()
@@ -315,7 +368,7 @@ fn open_remote(
         command.push_str(&format!(" '{arg}'"));
     }
     lease.check()?;
-    session.set_timeout(60000);
+    session.set_timeout(if mode == "setup" { 120000 } else { 60000 });
     let mut ch = session.channel_session().map_err(|e| interrupted(host, mode, "open channel", e.code()))?;
     ch.exec(&command).map_err(|e| interrupted(host, mode, "execute migrator", e.code()))?;
     Ok(ch)
@@ -435,11 +488,7 @@ fn ensure_helper(
         "Install the Dockyard migration helper on {}",
         h.id
     ))?;
-    let binary = setup::binary(app, "dockyard-migrator")?;
-    if hex::encode(Sha256::digest(&binary)) != updater::migrator_hash()? {
-        return Err("The bundled migration helper failed its checksum.".into());
-    }
-    remote(&ssh, h, "setup", &[], Some(&binary), 2048, lease)?;
+    remote(&ssh, h, "setup", &[], None, 2048, lease)?;
     let result = probe(&ssh, h, lease)?;
     if result.state != HelperState::Ready {
         return Err("The installed helper did not pass its readiness check.".into());
@@ -691,6 +740,7 @@ mod tests {
             port: u16,
             ssh_pin: String,
             tls_pin: String,
+            migrator_sha256: String,
         }
         let peers: std::collections::HashMap<String, Peer> = serde_json::from_str(
             &std::env::var("DOCKYARD_TEST_MIGRATION_PEERS").expect("run the two-server fixture"),
@@ -698,7 +748,8 @@ mod tests {
         .unwrap();
 
         let peer = &peers[id];
-        let (session, _) = setup::connect("127.0.0.1", peer.port, Some(&peer.ssh_pin)).unwrap();
+        crate::updater::use_fixture_release(&peer.migrator_sha256);
+        let (session, _) = crate::setup::connect("127.0.0.1", peer.port, Some(&peer.ssh_pin)).unwrap();
         session
             .userauth_password("root", "dockyard-fixture-only")
             .unwrap();
@@ -721,13 +772,8 @@ mod tests {
             generation: Default::default(),
             expected: 0,
         };
-        let binary = std::fs::read(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("resources/ubuntu/dockyard-migrator"),
-        )
-        .unwrap();
         for (connection, host) in [(&source, &from), (&dest, &to)] {
-            remote(connection, host, "setup", &[], Some(&binary), 2048, &lease).unwrap();
+            remote(connection, host, "setup", &[], None, 2048, &lease).unwrap();
             assert!(probe(connection, host, &lease).unwrap().state == HelperState::Ready);
         }
         let choice = ["old", "new", "site", "web"];

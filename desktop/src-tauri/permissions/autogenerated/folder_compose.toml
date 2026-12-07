@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-folder-compose"
+description = "Enables the folder_compose command without any pre-configured scope."
+commands.allow = ["folder_compose"]
+
+[[permission]]
+identifier = "deny-folder-compose"
+description = "Denies the folder_compose command without any pre-configured scope."
+commands.deny = ["folder_compose"]

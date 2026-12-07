@@ -40,45 +40,67 @@ impl Progress<'_> {
     }
 
     fn ssh_error(&self, operation: &str, code: ErrorCode) -> String {
-        let (reason, action) = match code {
-            ErrorCode::SFTP(3 | 12) => ("The destination denied access to its private setup folder.", "Check root write access to the destination setup folder, then resume."),
-            ErrorCode::SFTP(14) => ("The destination disk is full.", STORAGE),
-            ErrorCode::SFTP(15) => ("The destination disk quota was exceeded.", STORAGE),
-            ErrorCode::SFTP(4) => ("The SFTP server reported a write or filesystem failure without further detail.", STORAGE),
-            ErrorCode::SFTP(8) => ("The SFTP server does not support this operation.", "Check that the destination uses the standard OpenSSH SFTP service, then resume."),
-            ErrorCode::Session(-9 | -30) => ("The SSH operation timed out.", RETRY),
-            ErrorCode::SFTP(6 | 7) | ErrorCode::Session(-7 | -13 | -26 | -43 | -45) => ("The SSH connection closed during the transfer.", RETRY),
-            _ => ("The SSH server or transport returned an error.", "Review the setup log and the destination SSH service, then resume this saved setup."),
-        };
-        self.failure(operation, &format!("{reason} ({code})"), action)
+        let (reason, action) = sftp_problem(code);
+        self.failure(operation, &reason, action)
     }
 
     fn io_error(&self, operation: &str, error: io::Error, session: &Session) -> String {
-        if error.kind() == io::ErrorKind::TimedOut {
-            return self.failure(
-                operation,
-                "SSH made no further progress before the transfer timeout.",
-                RETRY,
-            );
-        }
-        // ssh2's Read/Write implementation drops the status number, but retains
-        // the library's fixed SFTP status text. Never send remote text to the UI.
-        let message = error.to_string();
-        if let Some(code) = (1..=21)
-            .map(ErrorCode::SFTP)
-            .find(|&code| ssh2::Error::from_errno(code).message() == message)
-        {
-            return self.ssh_error(operation, code);
-        }
-        if let Some(e) = ssh2::Error::last_session_error(session) {
-            return self.ssh_error(operation, e.code());
-        }
-        self.failure(
-            operation,
-            &format!("The local SSH transport reported {:?}.", error.kind()),
-            RETRY,
-        )
+        let (reason, action) = upload_io_problem(&error, session);
+        self.failure(operation, &reason, action)
     }
+}
+
+fn sftp_problem(code: ErrorCode) -> (String, &'static str) {
+    let (reason, action) = match code {
+        ErrorCode::SFTP(3 | 12) => (
+            "The destination denied access to its staging folder.",
+            "Check root write access to the destination setup folder, then resume.",
+        ),
+        ErrorCode::SFTP(14) => ("The destination disk is full.", STORAGE),
+        ErrorCode::SFTP(15) => ("The destination disk quota was exceeded.", STORAGE),
+        ErrorCode::SFTP(4) => (
+            "The SFTP server reported a write or filesystem failure without further detail.",
+            STORAGE,
+        ),
+        ErrorCode::SFTP(8) => (
+            "The SFTP server does not support this operation.",
+            "Check that the destination uses the standard OpenSSH SFTP service, then resume.",
+        ),
+        ErrorCode::Session(-9 | -30) => ("The SSH operation timed out.", RETRY),
+        ErrorCode::SFTP(6 | 7) | ErrorCode::Session(-7 | -13 | -26 | -43 | -45) => {
+            ("The SSH connection closed during the transfer.", RETRY)
+        }
+        _ => (
+            "The SSH server or transport returned an error.",
+            "Review the setup log and the destination SSH service, then resume this saved setup.",
+        ),
+    };
+    (format!("{reason} ({code})"), action)
+}
+
+pub(crate) fn upload_io_problem(error: &io::Error, session: &Session) -> (String, &'static str) {
+    if error.kind() == io::ErrorKind::TimedOut {
+        return (
+            "SSH made no further progress before the transfer timeout.".into(),
+            RETRY,
+        );
+    }
+    // ssh2's Write implementation drops the status number but retains its fixed
+    // SFTP status text. Keep remote responses out of user-facing error messages.
+    let message = error.to_string();
+    if let Some(code) = (1..=21)
+        .map(ErrorCode::SFTP)
+        .find(|&code| ssh2::Error::from_errno(code).message() == message)
+    {
+        return sftp_problem(code);
+    }
+    if let Some(e) = ssh2::Error::last_session_error(session) {
+        return sftp_problem(e.code());
+    }
+    (
+        format!("The local SSH transport reported {:?}.", error.kind()),
+        RETRY,
+    )
 }
 
 // One saved installation can be resumed from another app instance. Hold a
@@ -282,7 +304,7 @@ impl Stage<'_> {
 
 // libssh2 can acknowledge part of a request or return zero while awaiting an
 // acknowledgement. Reoffer the same remaining bytes and bound stalls separately.
-fn write_chunks(
+pub(crate) fn write_chunks(
     writer: &mut impl Write,
     data: &[u8],
     mut offset: usize,

@@ -63,6 +63,7 @@ fn main() {
             "server_update_apply",
             "clean_dangling_images",
             "create_stopped_stack",
+            "folder_compose",
             "server_access_check",
             "server_access_prepare",
             "server_repair_preview",

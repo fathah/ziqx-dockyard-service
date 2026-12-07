@@ -52,6 +52,7 @@
     "allow-server-update-apply",
     "allow-clean-dangling-images",
     "allow-create-stopped-stack",
+    "allow-folder-compose",
     "allow-server-access-check",
     "allow-server-access-prepare",
     "allow-server-repair-preview",

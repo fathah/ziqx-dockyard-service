@@ -10,6 +10,8 @@ import {
   Server,
 } from "lucide-react";
 import Dialog from "./Dialog";
+import CodeEditor from "./CodeEditor";
+import { isMap, parseDocument } from "yaml";
 import Button from "./Button";
 import PrepareAppContainer from "./PrepareAppContainer";
 import * as api from "./api";
@@ -104,6 +106,11 @@ export default function LocalManagementReview({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [created, setCreated] = useState("");
+  const [file, setFile] = useState<api.FolderCompose | null>(null);
+  const [draft, setDraft] = useState("");
+  const [savedFile, setSavedFile] = useState("");
+  const [dotenv, setDotenv] = useState(false);
+  const [discard, setDiscard] = useState(false);
   const [revision, setRevision] = useState(0);
   function recheck() {
     setCreationError("");
@@ -146,8 +153,50 @@ export default function LocalManagementReview({
     blocked.length > 0 &&
     blocked.every((check) => check.code === "MIGRATION_SERVICE_MISMATCH");
   const emptyStack = !preview && !oldServer && serverAccount && blocked.length === 1 &&
-    blocked[0].code === "MIGRATION_CONTAINERS_NOT_FOUND" && project.compose_files.length === 1 && project.services.length > 0;
+    blocked[0].code === "MIGRATION_CONTAINERS_NOT_FOUND" && project.compose_files.length === 1;
   const [creationError, setCreationError] = useState("");
+  async function editFile(save: boolean, environment = dotenv) {
+    if (!emptyStack || !serverAccount || busy) return;
+    setCreationError("");
+    setBusy(true);
+    try {
+      if (save && file) {
+        if (!environment) {
+          const doc = parseDocument(draft);
+          if (doc.errors.length || !isMap(doc.get("services", true))) {
+            throw new Error("Check the YAML syntax and the services section before saving.");
+          }
+        }
+        await api.folderCompose(serverAccount, project.id, file.sha256, draft, environment);
+        setFile(null);
+        setDraft("");
+        setSavedFile(environment ? ".env" : "Compose file");
+        recheck();
+      } else {
+        const current = await api.folderCompose(serverAccount, project.id, null, null, environment);
+        setDotenv(environment);
+        setFile(current);
+        setDraft(current.compose);
+        setDiscard(false);
+      }
+    } catch (cause) {
+      setCreationError(String(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function closeEditor() {
+    if (!discard && file && draft !== file.compose) {
+      setDiscard(true);
+      return;
+    }
+    setFile(null);
+    setDraft("");
+    setDiscard(false);
+    recheck();
+  }
+
   async function createStopped() {
     if (!emptyStack || !serverAccount || busy) return;
     setBusy(true);
@@ -194,6 +243,28 @@ export default function LocalManagementReview({
       setBusy(false);
     }
   }
+  if (file) {
+    return (
+      <Dialog className="project-review-dialog folder-compose-editor" title={dotenv ? ".env" : project.compose_files[0]}
+        subtitle={serverName + " · " + project.name} busy={busy} close={closeEditor}>
+        <div className="project-review-body">
+          <CodeEditor kind={dotenv ? "env" : "compose"} value={draft} onChange={setDraft} readOnly={busy} />
+          {creationError && <p className="project-review-issue" role="alert">{creationError}</p>}
+          {discard && <p role="alert">Discard your unsaved edits?</p>}
+        </div>
+        <footer className="project-review-footer">
+          {discard ? <>
+            <Button className="button" onClick={() => setDiscard(false)}>Keep editing</Button>
+            <Button className="button" onClick={closeEditor}>Discard edits</Button>
+          </> : <>
+            <Button className="button" disabled={busy} onClick={closeEditor}>Cancel</Button>
+            <Button className="button primary" disabled={busy || draft === file.compose}
+              onClick={() => void editFile(true)}>{busy ? "Saving…" : dotenv ? "Save .env" : "Save Compose"}</Button>
+          </>}
+        </footer>
+      </Dialog>
+    );
+  }
   return (
     <Dialog
       className="project-review-dialog"
@@ -228,6 +299,7 @@ export default function LocalManagementReview({
         <>
           <div className="project-review-body">
             {creationError && <p className="project-review-issue" role="alert">{creationError}</p>}
+            {savedFile && <p className="project-review-success" role="status">{savedFile} saved on {serverName}.</p>}
             {created && (
               <p className="project-review-success" role="status">
                 <Check size={16} />
@@ -246,6 +318,8 @@ export default function LocalManagementReview({
               </p>
             ) : oldServer ? (
               <p>Update the VPS service to enable local project management.</p>
+            ) : emptyStack ? (
+              <p>Create stopped containers to enable management. You can edit the project files first.</p>
             ) : ready ? (
               <p>Enable deployments and logs for this Compose project.</p>
             ) : (
@@ -278,9 +352,11 @@ export default function LocalManagementReview({
           </div>
           {!preview && (assessment || error) && (
             <footer className="project-review-footer">
+              {emptyStack && <Button className="button" disabled={busy} onClick={() => void editFile(false, false)}>Edit Compose</Button>}
+              {emptyStack && <Button className="button" disabled={busy} onClick={() => void editFile(false, true)}>Edit .env</Button>}
               {emptyStack && (
                 <Button className="button primary" disabled={busy} onClick={() => void createStopped()}>
-                  {busy ? "Creating containers…" : "Create stopped containers"}
+                  Create stopped containers
                 </Button>
               )}
               {ready ? (

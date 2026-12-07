@@ -155,6 +155,9 @@ export type AppPreparation = {
   blocked?: Record<string, "image" | "environment" | "compose" | "storage">;
   prepared: string;
 };
+export type FolderCompose = { compose: string; sha256: string };
+export const folderCompose = (serverAccount: string, project: string, expected: string | null = null, compose: string | null = null, dotenv = false) =>
+  invoke<FolderCompose>("folder_compose", { serverAccount, project, expected, compose, dotenv });
 export const createStoppedStack = (serverAccount: string, project: string) =>
   invoke<boolean>("create_stopped_stack", { serverAccount, project });
 export const prepareAppContainer = (serverAccount: string, project: string, approval: string | null = null) =>
@@ -255,8 +258,11 @@ export type UpdateJob = {
 };
 export const checkServerUpdate = () =>
   invoke<ServerUpdatePreview>("server_update_check");
-export const applyServerUpdate = (expected: ServerUpdatePreview) =>
-  invoke<string>("server_update_apply", { expected });
+export const applyServerUpdate = (expected: ServerUpdatePreview, report: (message: string) => void) => {
+  const onProgress = new Channel<string>();
+  onProgress.onmessage = report;
+  return invoke<string>("server_update_apply", { expected, onProgress });
+};
 export const forgetRootPassword = () =>
   invoke<void>("terminal_forget_password");
 export type ServerAccessReport = {

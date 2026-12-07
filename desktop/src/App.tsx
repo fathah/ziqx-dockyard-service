@@ -589,11 +589,16 @@ function App() {
           10,
         );
         const fetched: Job[] = [];
-        for (const job of tracked) {
-          try {
-            fetched.push(await api.read<Job>({ kind: "job", job }));
-          } catch (e) {
-            if (epoch.current === version) report(e);
+        // Two reads overlap while the third native read slot stays available for navigation.
+        for (let i = 0; i < tracked.length; i += 2) {
+          if (epoch.current !== version) return;
+          const pair = await Promise.allSettled(tracked.slice(i, i + 2).map(
+            (job) => api.read<Job>({ kind: "job", job }),
+          ));
+          if (epoch.current !== version) return;
+          for (const result of pair) {
+            if (result.status === "fulfilled") fetched.push(result.value);
+            else report(result.reason);
           }
         }
         if (epoch.current !== version) return;

@@ -102,7 +102,7 @@ export default function DatabaseBrowser({
         key={JSON.stringify([account, project, generation])}
         load={() => api.browserHelper(account, install)}
         pending={
-          install ? "Setting up the migrator…" : "Checking database access…"
+          install ? "Installing the GitHub release on the server…" : "Checking database access…"
         }
       >
         {(helper) =>

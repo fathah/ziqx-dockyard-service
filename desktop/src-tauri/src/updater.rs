@@ -4,9 +4,10 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use ssh2::{OpenFlags, OpenType, Session};
 use std::{
-    io::{Read, Write},
+    io::{self, Read, Write},
     path::Path,
     sync::Mutex,
+    time::{Duration, Instant},
 };
 use tauri::AppHandle;
 
@@ -21,6 +22,7 @@ const REPAIR: &str = include_str!("../../updater/repair.py");
 const ACCESS_PREPARE: &str = "set -eu; test \"$(id -u)\" = 0; test \"$(stat -c %u /var/lib)\" = 0; test ! -L /var/lib/dockyard-desktop-updates; if test -e /var/lib/dockyard-desktop-updates; then test -d /var/lib/dockyard-desktop-updates; test \"$(stat -c %u /var/lib/dockyard-desktop-updates)\" = 0; fi; install -d -o root -g root -m 0700 /var/lib/dockyard-desktop-updates";
 const BINARY_UPLOAD_MODE: i32 = 0o700;
 const DATA_UPLOAD_MODE: i32 = 0o600;
+const UPLOAD_STALL: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Deserialize)]
 struct PathInfo {
@@ -118,6 +120,7 @@ struct Manifest {
     version: String,
     dockyard_sha256: String,
     dockyardctl_sha256: String,
+    #[serde(default)]
     dockyard_migrator_sha256: String,
 }
 
@@ -261,34 +264,42 @@ fn manifest() -> Result<Manifest, String> {
         || (m.version != "unversioned" && version_parts(&m.version).is_none())
         || !valid_hash(&m.dockyard_sha256)
         || !valid_hash(&m.dockyardctl_sha256)
-        || !valid_hash(&m.dockyard_migrator_sha256)
     {
         return Err("Bundled update manifest has invalid version or checksums".into());
     }
     Ok(m)
 }
-pub(crate) fn migrator_hash() -> Result<String, String> {
-    Ok(manifest()?.dockyard_migrator_sha256)
-}
-// CI publishes each release's Ubuntu binaries with SHA256SUMS to GitHub.
+// Pin release metadata for the app run. Status checks do not transfer binaries.
 const RELEASES: &str = "https://api.github.com/repos/fathah/ziqx-dockyard-service/releases/latest";
-
-type Build = (Vec<u8>, Vec<u8>, Manifest);
-// A fresh desktop process checks GitHub once. Keep the verified bytes together
-// with their manifest so checking another server or applying an update uses the
-// exact candidate already shown to the user, without another network request.
-static RELEASE_CACHE: Mutex<Option<Build>> = Mutex::new(None);
+const DOWNLOADS: &str = "https://github.com/fathah/ziqx-dockyard-service/releases/download";
+static RELEASE_CACHE: Mutex<Option<Manifest>> = Mutex::new(None);
 
 struct Candidate {
-    build: Build,
+    manifest: Manifest,
     source: &'static str,
     release_check_error: Option<String>,
 }
 
+pub(crate) fn migrator_release() -> Result<(String, String), String> {
+    let release = latest_release()?;
+    if !valid_hash(&release.dockyard_migrator_sha256) {
+        return Err("The published Dockyard release has no verified migration helper.".into());
+    }
+    Ok((release.source_commit, release.dockyard_migrator_sha256))
+}
+
+#[cfg(test)]
+pub(crate) fn use_fixture_release(digest: &str) {
+    let mut fixture = manifest().unwrap();
+    fixture.source_commit = "a".repeat(40);
+    fixture.dockyard_migrator_sha256 = digest.into();
+    *RELEASE_CACHE.lock().unwrap() = Some(fixture);
+}
+
 fn cached_release(
-    cache: &Mutex<Option<Build>>,
-    fetch: impl FnOnce() -> Result<Build, String>,
-) -> Result<Build, String> {
+    cache: &Mutex<Option<Manifest>>,
+    fetch: impl FnOnce() -> Result<Manifest, String>,
+) -> Result<Manifest, String> {
     // Keep initialization serialized across simultaneous profile checks. Failed
     // checks are not cached, allowing a deliberate retry when GitHub is back.
     let mut cached = cache.lock().map_err(|_| "Release cache unavailable")?;
@@ -300,31 +311,31 @@ fn cached_release(
     Ok(build)
 }
 
-fn http() -> Result<reqwest::blocking::Client, String> {
+fn http(timeout_secs: u64) -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::Client::builder()
         .user_agent("dockyard-desktop")
         .connect_timeout(std::time::Duration::from_secs(10))
-        .timeout(std::time::Duration::from_secs(180))
+        .timeout(std::time::Duration::from_secs(timeout_secs))
         .build()
         .map_err(|_| "Cannot start the download client".into())
 }
 
 /// Latest published release, verified against its SHA256SUMS. Cached per app run.
-fn latest_release() -> Result<Build, String> {
+fn latest_release() -> Result<Manifest, String> {
     cached_release(&RELEASE_CACHE, download_latest_release)
 }
 
-fn download_latest_release() -> Result<Build, String> {
+fn download_latest_release() -> Result<Manifest, String> {
     #[derive(Deserialize)]
     struct Asset {
         name: String,
-        browser_download_url: String,
     }
     #[derive(Deserialize)]
     struct Release {
+        tag_name: String,
         assets: Vec<Asset>,
     }
-    let client = http()?;
+    let client = http(15)?;
     let release: Release = client
         .get(RELEASES)
         .header("Accept", "application/vnd.github+json")
@@ -332,13 +343,12 @@ fn download_latest_release() -> Result<Build, String> {
         .and_then(|r| r.error_for_status())
         .and_then(|r| r.json())
         .map_err(|_| "Cannot read the latest release from GitHub")?;
+    let commit = release.tag_name.strip_prefix("release-").filter(|s| valid_hex(s, 40))
+        .ok_or("GitHub returned an invalid Dockyard release tag")?;
+    let has_asset = |name: &str| release.assets.iter().any(|a| a.name == name);
     let fetch = |name: &str| -> Result<Vec<u8>, String> {
-        let url = release
-            .assets
-            .iter()
-            .find(|a| a.name == name)
-            .map(|a| a.browser_download_url.clone())
-            .ok_or_else(|| format!("The latest release has no {name}"))?;
+        if !has_asset(name) { return Err(format!("The release has no {name}")); }
+        let url = format!("{DOWNLOADS}/release-{commit}/{name}");
         client
             .get(url)
             .send()
@@ -360,73 +370,53 @@ fn download_latest_release() -> Result<Build, String> {
             (file.trim().trim_start_matches('*') == name).then(|| sum.to_string())
         })
     };
+    if expected("BUILD-INFO.txt").as_deref() != Some(hash(info.as_bytes()).as_str()) {
+        return Err("The GitHub release build information failed its checksum.".into());
+    }
     let m = Manifest {
         source_commit: field("Source commit:"),
         version: field("Version:"),
         dockyard_sha256: expected("dockyard-linux-amd64").ok_or("SHA256SUMS has no dockyard")?,
         dockyardctl_sha256: expected("dockyardctl-linux-amd64")
             .ok_or("SHA256SUMS has no dockyardctl")?,
-        dockyard_migrator_sha256: expected("dockyard-migrator-linux-amd64").unwrap_or_default(),
+        dockyard_migrator_sha256: expected("dockyard-migrator-linux-amd64").filter(|_| has_asset("dockyard-migrator-linux-amd64")).unwrap_or_default(),
     };
-    if !valid_hex(&m.source_commit, 40)
+    if m.source_commit != commit || !has_asset("dockyard-linux-amd64") || !has_asset("dockyardctl-linux-amd64")
         || version_parts(&m.version).is_none()
         || !valid_hash(&m.dockyard_sha256)
         || !valid_hash(&m.dockyardctl_sha256)
     {
         return Err("The latest release has invalid build information".into());
     }
-    let agent = fetch("dockyard-linux-amd64")?;
-    let ctl = fetch("dockyardctl-linux-amd64")?;
-    if hash(&agent) != m.dockyard_sha256 || hash(&ctl) != m.dockyardctl_sha256 {
-        return Err("The downloaded release failed its checksum".into());
-    }
-    Ok((agent, ctl, m))
-}
-
-/// The newest verified build: the latest GitHub release when it is newer than
-/// the one bundled in this app, otherwise (or offline) the bundled build.
-fn binaries(app: &AppHandle) -> Result<Candidate, String> {
-    let bundled = bundled_binaries(app);
-    select_candidate(latest_release(), bundled)
+    Ok(m)
 }
 
 fn select_candidate(
-    remote: Result<Build, String>,
-    bundled: Result<Build, String>,
+    remote: Result<Manifest, String>,
+    bundled: Result<Manifest, String>,
 ) -> Result<Candidate, String> {
     match (remote, bundled) {
         (Ok(remote), Ok(local)) => {
-            let newer = version_parts(&remote.2.version) > version_parts(&local.2.version)
-                || (remote.2.version == local.2.version && local.2.source_commit == "local");
+            let newer = version_parts(&remote.version) > version_parts(&local.version)
+                || (remote.version == local.version && (local.source_commit == "local" || remote.source_commit == local.source_commit));
             Ok(Candidate {
-                build: if newer { remote } else { local },
+                manifest: if newer { remote } else { local },
                 source: if newer { "github" } else { "bundled" },
                 release_check_error: None,
             })
         }
         (Ok(remote), Err(_)) => Ok(Candidate {
-            build: remote,
+            manifest: remote,
             source: "github",
             release_check_error: None,
         }),
         (Err(error), Ok(local)) => Ok(Candidate {
-            build: local,
+            manifest: local,
             source: "bundled",
             release_check_error: Some(error),
         }),
         (Err(remote), Err(local)) => Err(format!("{remote}. {local}")),
     }
-}
-fn bundled_binaries(app: &AppHandle) -> Result<Build, String> {
-    let m = manifest()?;
-    let agent = setup::binary(app, "dockyard")?;
-    let ctl = setup::binary(app, "dockyardctl")?;
-    if hash(&agent) != m.dockyard_sha256 || hash(&ctl) != m.dockyardctl_sha256 {
-        return Err(
-            "Bundled Ubuntu update failed its checksum. Reinstall a verified Mac build".into(),
-        );
-    }
-    Ok((agent, ctl, m))
 }
 pub(crate) fn ssh(
     app: &AppHandle,
@@ -445,11 +435,30 @@ pub(crate) fn ssh(
     native::root_login(app, &session, format!("{}:{}", identity.server_ip, identity.port), &account, false, || Ok(()))?;
     Ok(session)
 }
+pub fn stopped_stack_services(session: &Session, folder: &str) -> Result<Vec<String>, String> {
+    let report = python_script(session, include_str!("../../updater/create_stopped.py"),
+                               &[folder, "services"], 90000, 32768)?;
+    let mut names: Vec<String> = serde_json::from_str(&report)
+        .map_err(|_| "Compose could not list services. Check the project file and its required environment values.")?;
+    if names.is_empty() || !names.iter().all(|name| crate::protocol::service_name(name)) {
+        return Err("Compose did not return a supported service list.".into());
+    }
+    names.sort();
+    Ok(names)
+}
+
 pub fn create_stopped_stack(session: &Session, folder: &str, services: &[String]) -> Result<(), String> {
     let expected = hash(services.join("\n").as_bytes());
     let report = python_script(session, include_str!("../../updater/create_stopped.py"),
                                &[folder, &expected], 780000, 256)
         .map_err(|_| "The server connection ended before container creation could be verified.")?;
+    for kind in ["network", "volume"] {
+        if let Some(name) = report.trim().strip_prefix(&format!("external-{kind}:")) {
+            if !name.is_empty() && name.len() <= 128 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) {
+                return Err(format!("Docker could not find or inspect the external {kind} {name} on this server. Check its destination name in Edit Compose or provision the external {kind}."));
+            }
+        }
+    }
     let error = match report.trim() {
         "created" => return Ok(()),
         "busy" => "Another migration operation is running on this server.",
@@ -460,6 +469,7 @@ pub fn create_stopped_stack(session: &Session, folder: &str, services: &[String]
         "mount" => "A bind mount source is missing on the destination. Copy its files first.",
         "unsupported" => "This stack has services or storage that need individual preparation.",
         "pull" => "Docker could not pull the service images. Check the VPS registry access.",
+        "preview-exit" => "Docker Compose returned an error during the dry run. Review the destination Compose configuration.",
         "preview" => "Compose could not preview a change limited to creating this stack’s resources.",
         "create" => "Docker could not create the containers. Check destination names and storage, then retry.",
         _ => "Docker could not verify the stopped containers. Check the destination again.",
@@ -742,7 +752,7 @@ pub fn prepare_access(
     Ok(report)
 }
 fn inspect(session: &Session, candidate: &Candidate) -> Result<Preview, String> {
-    let m = &candidate.build.2;
+    let m = &candidate.manifest;
     let output = command(session, INSPECT, 15000)?;
     let lines: Vec<&str> = output.lines().collect();
     if lines.len() != 4 || lines[2].trim() != "active" {
@@ -762,10 +772,22 @@ fn inspect(session: &Session, candidate: &Candidate) -> Result<Preview, String> 
         &m.version,
         build.as_ref().map(|b| b.version.as_str()),
     );
-    let script = JOB_CHECK.replace('\'', "'\"'\"'");
-    let raw_jobs = command_limited(session, &format!("python3 -c '{}'", script), 15000, 16384)
-        .map_err(|_| "Could not inspect Dockyard jobs. Check Python 3 and database access on the VPS before updating".to_owned())?;
-    let jobs: UpdateJobs = serde_json::from_str(raw_jobs.trim())
+    let raw_jobs = python_script(session, JOB_CHECK, &[], 30000, 32768)
+        .map_err(|e| format!("The read-only job check over SSH did not complete. {e}"))?;
+    let report: serde_json::Value = serde_json::from_str(raw_jobs.trim())
+        .map_err(|_| "The job check returned an unreadable response.")?;
+    if let Some(code) = report.get("error").and_then(|v| v.as_str()) {
+        return Err(match code {
+            "missing" => "The Dockyard job database is missing at /var/lib/dockyard/state.db.",
+            "access" => "The updater could not open the Dockyard job database for reading.",
+            "mode" => "Check state.db ownership and permissions. The updater requires a root-owned regular file without group or other write access.",
+            "busy" => "The Dockyard job database was locked during inspection. Check again after the current operation.",
+            "query" => "SQLite could not read the Dockyard jobs table. Check the state.db path and schema.",
+            "database" => "SQLite reported a database error while reading Dockyard jobs.",
+            _ => "The updater could not validate the unfinished job records. Review Deployments before updating.",
+        }.into());
+    }
+    let jobs: UpdateJobs = serde_json::from_value(report)
         .map_err(|_| "VPS returned an invalid update job check")?;
     if !jobs.valid() {
         return Err("VPS returned an invalid update job check".into());
@@ -789,18 +811,45 @@ fn inspect(session: &Session, candidate: &Candidate) -> Result<Preview, String> 
     })
 }
 pub fn check(app: &AppHandle, identity: &SshIdentity) -> Result<Preview, String> {
-    let candidate = binaries(app)?;
+    let remote = latest_release();
+    let selected = select_candidate(remote.clone(), manifest())?;
+    let candidate = if selected.source == "bundled" {
+        let m = &selected.manifest;
+        let checked = [("dockyard", &m.dockyard_sha256), ("dockyardctl", &m.dockyardctl_sha256)]
+            .into_iter().try_for_each(|(name, digest)| {
+                if hash(&setup::binary(app, name)?) != *digest {
+                    return Err(format!("Bundled {name} failed its checksum. Reinstall a verified Mac build."));
+                }
+                Ok(())
+            });
+        match checked {
+            Ok(()) => selected,
+            Err(error) => select_candidate(remote, Err(error))?,
+        }
+    } else {
+        selected
+    };
     let session = ssh(app, identity, None)?;
     inspect(&session, &candidate)
 }
-fn upload(session: &Session, path: &str, bytes: &[u8], executable: bool) -> Result<(), String> {
-    session.set_timeout(120000);
-    let sftp = session
-        .sftp()
-        .map_err(|_| "Cannot open secure update upload")?;
+fn upload(
+    session: &Session,
+    sftp: &ssh2::Sftp,
+    path: &str,
+    bytes: &[u8],
+    executable: bool,
+    mut sent: impl FnMut(usize),
+) -> Result<(), String> {
+    session.set_timeout(UPLOAD_STALL.as_millis() as u32);
+    let path = Path::new(path);
+    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("update file");
+    let failure = |action: &str, offset: usize, error: io::Error| {
+        let (reason, _) = setup::upload_io_problem(&error, session);
+        format!("Could not {action} {name} on the VPS ({offset} of {} bytes acknowledged). {reason}", bytes.len())
+    };
     let mut file = sftp
         .open_mode(
-            Path::new(path),
+            path,
             OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUSIVE,
             if executable {
                 BINARY_UPLOAD_MODE
@@ -809,20 +858,44 @@ fn upload(session: &Session, path: &str, bytes: &[u8], executable: bool) -> Resu
             },
             OpenType::File,
         )
-        .map_err(|_| "Cannot create private update file on VPS")?;
-    file.write_all(bytes)
-        .map_err(|_| "Update upload was interrupted; no service binaries were replaced")?;
-    file.fsync()
-        .map_err(|_| "Cannot persist uploaded update file")?;
-    Ok(())
+        .map_err(|error| failure("create", 0, error.into()))?;
+    let mut acknowledged = 0;
+    setup::write_upload_chunks(&mut file, bytes, 0, UPLOAD_STALL, |offset| {
+        acknowledged = offset;
+        sent(offset);
+    })
+    .map_err(|error| failure("send", acknowledged, error))?;
+    file.fsync().map_err(|error| failure("sync", acknowledged, error.into()))?;
+    file.close().map_err(|error| failure("close", acknowledged, error.into()))
 }
+// A checksum mismatch stops installation. Only a download failure falls back
+// to sending the same reviewed GitHub asset from the Mac.
+fn fetch_on_vps(session: &Session, attempt: &str, commit: &str, name: &str, digest: &str) -> Result<bool, String> {
+    let script = concat!(include_str!("../../updater/release_asset.py"), "\nprint(stage_update(*sys.argv[1:]))");
+    let result = python_script(session, script, &[attempt, commit, name, digest], 120000, 64)?;
+    match result.trim() {
+        "ready" => Ok(true),
+        "unavailable" => Ok(false),
+        "mismatch" => Err("The VPS download did not match the reviewed GitHub checksum.".into()),
+        _ => Err("The VPS returned an invalid download result.".into()),
+    }
+}
+
 pub fn apply(
     app: &AppHandle,
     identity: &SshIdentity,
     expected: &Preview,
+    progress: impl Fn(String),
 ) -> Result<String, String> {
-    let candidate = binaries(app)?;
-    let (agent, ctl, m) = &candidate.build;
+    progress("Checking the update package…".into());
+    // A bundled review may have been selected while GitHub was unreachable.
+    // Applying it should not wait for a second GitHub timeout.
+    let candidate = if expected.candidate_source == "bundled" {
+        Candidate { manifest: manifest()?, source: "bundled", release_check_error: None }
+    } else {
+        Candidate { manifest: latest_release()?, source: "github", release_check_error: None }
+    };
+    let m = &candidate.manifest;
     if expected.source_commit != m.source_commit
         || expected.candidate_version != m.version
         || expected.candidate_dockyard != m.dockyard_sha256
@@ -835,6 +908,7 @@ pub fn apply(
     if expected.jobs.active_count > 0 {
         return Err("A Dockyard job is queued or running. Wait for it to finish, then check the server again".into());
     }
+    progress("Connecting to the VPS and checking unfinished jobs…".into());
     let session = ssh(app, identity, None)?;
     let current = inspect(&session, &candidate)?;
     if current.installed_dockyard != expected.installed_dockyard
@@ -850,30 +924,62 @@ pub fn apply(
     if current.jobs != expected.jobs {
         return Err("Dockyard jobs changed since your update review. Check the server again before updating".into());
     }
+    progress("Waiting for approval on this Mac…".into());
     native::authenticate_reason(if current.jobs.recovery_count > 0 {
         "Update Dockyard while preserving recovery jobs for the affected projects. This does not repair the failed deployment."
     } else {
         "Update and restart the Dockyard control service on your VPS"
     })?;
-    let stage = format!(
-        "/var/lib/dockyard-desktop-updates/{}",
-        uuid::Uuid::new_v4().simple()
-    );
+    let attempt = uuid::Uuid::new_v4().simple().to_string();
+    let stage = format!("/var/lib/dockyard-desktop-updates/{attempt}");
     command(&session, &format!("set -eu; test ! -L /var/lib/dockyard-desktop-updates; install -d -o root -g root -m 0700 /var/lib/dockyard-desktop-updates; install -d -o root -g root -m 0700 {stage}"), 15000)?;
-    upload(&session, &format!("{stage}/dockyard"), &agent, true)?;
-    upload(&session, &format!("{stage}/dockyardctl"), &ctl, true)?;
+    session.set_timeout(UPLOAD_STALL.as_millis() as u32);
+    let sftp = session.sftp().map_err(|error| format!("Could not open the update transfer on the VPS ({}).", error.code()))?;
+    let mut try_vps_download = candidate.source == "github";
+    for (name, digest) in [("dockyard", &m.dockyard_sha256), ("dockyardctl", &m.dockyardctl_sha256)] {
+        let path = format!("{stage}/{name}");
+        let bytes = if candidate.source == "github" {
+            let url = format!("{DOWNLOADS}/release-{}/{name}-linux-amd64", m.source_commit);
+            if try_vps_download {
+                progress(format!("Downloading {name} from GitHub on the VPS…"));
+                if fetch_on_vps(&session, &attempt, &m.source_commit, name, digest)? { continue; }
+                try_vps_download = false;
+            }
+            progress(format!("VPS download unavailable. Downloading {name} on this Mac…"));
+            http(180)?.get(url).send().and_then(|r| r.error_for_status())
+                .and_then(|r| r.bytes()).map_err(|_| format!("Neither the VPS nor the Mac could download {name} from GitHub."))?.to_vec()
+        } else {
+            setup::binary(app, name)?
+        };
+        if hash(&bytes) != *digest {
+            return Err(format!("{name} did not match the reviewed checksum."));
+        }
+        let total_kib = bytes.len().div_ceil(1024);
+        progress(format!("Starting transfer of {name} from this Mac to the VPS ({total_kib} KiB)…"));
+        let mut last_report: Option<Instant> = None;
+        upload(&session, &sftp, &path, &bytes, true, |sent| {
+            if sent == bytes.len() || last_report.is_none_or(|last| last.elapsed() >= Duration::from_millis(350)) {
+                progress(format!("Sending {name} from this Mac to the VPS · {} of {total_kib} KiB ({}%)", sent.div_ceil(1024), sent * 100 / bytes.len()));
+                last_report = Some(Instant::now());
+            }
+        })?;
+    }
+    progress("Preparing the installer on the VPS…".into());
     command(&session, &format!("set -eu; for name in dockyard dockyardctl; do path={stage}/$name; test -f \"$path\"; test ! -L \"$path\"; test \"$(stat -c %u \"$path\")\" = 0; chmod 0700 \"$path\"; test -x \"$path\"; done"), 15000)
         .map_err(|_| "Could not make the private updater binaries executable on the VPS".to_owned())?;
-    upload(&session, &format!("{stage}/update.py"), SCRIPT, false)?;
+    upload(&session, &sftp, &format!("{stage}/update.py"), SCRIPT, false, |_| {})?;
     upload(
         &session,
+        &sftp,
         &format!("{stage}/update_jobs.py"),
         JOB_CHECK.as_bytes(),
-        false,
+        false, |_| {},
     )?;
-    upload(&session, &format!("{stage}/dockyard.service"), UNIT, false)?;
+    upload(&session, &sftp, &format!("{stage}/dockyard.service"), UNIT, false, |_| {})?;
     let request = serde_json::to_vec(&json!({"candidate":{"dockyard":m.dockyard_sha256,"dockyardctl":m.dockyardctl_sha256},"expected":{"dockyard":expected.installed_dockyard,"dockyardctl":expected.installed_dockyardctl},"jobs_sha256":expected.jobs.sha256})).map_err(|_| "Cannot prepare update request")?;
-    upload(&session, &format!("{stage}/request.json"), &request, false)?;
+    upload(&session, &sftp, &format!("{stage}/request.json"), &request, false, |_| {})?;
+    drop(sftp);
+    progress("Installing on the VPS. Dockyard will back up its state, restart, and check its health.".into());
     // Once started, this command must finish even if the UI session expires.
     let response =
         command(&session, &format!("python3 {stage}/update.py"), 180000).map_err(|e| {
@@ -885,6 +991,7 @@ pub fn apply(
         .map_err(|_| format!("Update result was unclear. Inspect {stage} on the VPS"))?;
     match value.get("status").and_then(|s| s.as_str()) {
         Some("updated") => {
+            progress("Verifying the installed binaries…".into());
             let now = inspect(&session, &candidate)?;
             if now.installed_dockyard != m.dockyard_sha256
                 || now.installed_dockyardctl != m.dockyardctl_sha256
@@ -1007,7 +1114,7 @@ caddy=pathlib.Path('/etc/caddy'); caddy.mkdir(mode=0o755, exist_ok=True)
 (caddy/'Caddyfile').write_text('{\n admin off\n}\napp.example.com {\n reverse_proxy localhost:3000\n}\n')
 (root/'config.json').write_text(json.dumps({'state_dir': str(state)}))
 db=sqlite3.connect(state/'state.db')
-db.executescript('CREATE TABLE projects(id TEXT, data BLOB); CREATE TABLE jobs(status TEXT);'); db.close()
+db.executescript('CREATE TABLE projects(id TEXT, data BLOB); CREATE TABLE jobs(id TEXT,project_id TEXT,status TEXT,data BLOB);'); db.close()
 pathlib.Path('/usr/bin/systemctl').write_text('#!/bin/sh\nif [ "$1" = is-active ]; then exit 1; fi\nexit 0\n')
 pathlib.Path('/usr/bin/systemctl').chmod(0o755)
 pathlib.Path('/usr/bin/systemd-run').write_text('#!/usr/bin/python3\nimport sys,subprocess\ni=sys.argv.index("/usr/bin/python3")\nsubprocess.Popen(sys.argv[i:], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)\n')
@@ -1020,6 +1127,27 @@ print('ready')
                 .trim(),
             "ready"
         );
+        let response = python_script(&session, JOB_CHECK, &[], 30000, 32768).unwrap();
+        let jobs: UpdateJobs = serde_json::from_str(&response).unwrap();
+        assert!(jobs.valid());
+        assert_eq!(jobs.active_count, 0);
+
+        let package = std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/ubuntu/dockyard"),
+        )
+        .expect("packaged daemon for the SFTP test");
+        let sftp = session.sftp().unwrap();
+        let mut milestones = Vec::new();
+        upload(&session, &sftp, "/root/update-fixture", &package, true, |sent| milestones.push(sent)).unwrap();
+        assert!(milestones.first().is_some_and(|n| (1..=128 * 1024).contains(n)));
+        assert!(milestones.windows(2).all(|step| step[0] < step[1]));
+        assert_eq!(milestones.last(), Some(&package.len()));
+        let error = upload(&session, &sftp, "/root/update-fixture", b"second write", true, |_| {}).unwrap_err();
+        assert!(error.contains("create update-fixture") && error.contains("0 of 12 bytes acknowledged"));
+        let installed = command(&session, "sha256sum /root/update-fixture", 10000).unwrap();
+        assert_eq!(installed.split_whitespace().next(), Some(hash(&package).as_str()));
+        drop(sftp);
+
         // The full shipped script reaches its Caddy check, rather than failing
         // to send the command. No Caddy daemon runs in this fixture.
         assert!(repair_command(&session, "caddy_coherence", "")
@@ -1063,28 +1191,26 @@ print('ready')
     }
 
     #[test]
-    #[ignore = "network: downloads the latest GitHub release"]
-    fn latest_release_downloads_and_verifies() {
-        let (agent, ctl, m) = latest_release().expect("release");
+    #[ignore = "network: checks the latest GitHub release metadata"]
+    fn latest_release_resolves_published_metadata() {
+        let m = latest_release().expect("release");
         assert!(version_parts(&m.version).is_some());
-        assert_eq!(hash(&agent), m.dockyard_sha256);
-        assert_eq!(hash(&ctl), m.dockyardctl_sha256);
+        assert!(valid_hash(&m.dockyard_migrator_sha256));
         println!("latest release {} ({})", m.version, m.source_commit);
     }
 
     use super::*;
 
-    fn release_fixture(version: &str, commit: &str) -> Build {
+    fn release_fixture(version: &str, commit: &str) -> Manifest {
         let agent = format!("dockyard-{version}").into_bytes();
         let ctl = format!("dockyardctl-{version}").into_bytes();
-        let manifest = Manifest {
+        Manifest {
             source_commit: commit.into(),
             version: version.into(),
             dockyard_sha256: hash(&agent),
             dockyardctl_sha256: hash(&ctl),
             dockyard_migrator_sha256: hash(b"migrator"),
-        };
-        (agent, ctl, manifest)
+        }
     }
 
     #[test]
@@ -1098,10 +1224,8 @@ print('ready')
             cached_release(&cache, || Ok(release_fixture("0.7.33", &"a".repeat(40)))).unwrap();
         let subsequent =
             cached_release(&cache, || panic!("must not request GitHub again")).unwrap();
-        assert_eq!(first.0, subsequent.0);
-        assert_eq!(first.1, subsequent.1);
-        assert_eq!(first.2.source_commit, subsequent.2.source_commit);
-        assert_eq!(first.2.dockyard_sha256, subsequent.2.dockyard_sha256);
+        assert_eq!(first.source_commit, subsequent.source_commit);
+        assert_eq!(first.dockyard_sha256, subsequent.dockyard_sha256);
     }
 
     #[test]
@@ -1126,7 +1250,6 @@ print('ready')
                         Ok(release_fixture("0.7.33", &"a".repeat(40)))
                     })
                     .unwrap()
-                    .2
                     .version
                 })
             })
@@ -1145,7 +1268,7 @@ print('ready')
         )
         .unwrap();
         assert_eq!(fallback.source, "bundled");
-        assert_eq!(fallback.build.2.version, "0.7.33");
+        assert_eq!(fallback.manifest.version, "0.7.33");
         assert_eq!(
             fallback.release_check_error.as_deref(),
             Some("Cannot read the latest release from GitHub")
@@ -1157,8 +1280,12 @@ print('ready')
         )
         .unwrap();
         assert_eq!(newer_remote.source, "github");
-        assert_eq!(newer_remote.build.2.version, "0.7.34");
+        assert_eq!(newer_remote.manifest.version, "0.7.34");
         assert!(newer_remote.release_check_error.is_none());
+
+        let published = release_fixture("0.7.34", &"a".repeat(40));
+        let same_release = select_candidate(Ok(published.clone()), Ok(published)).unwrap();
+        assert_eq!(same_release.source, "github");
 
         let newer_bundle = select_candidate(
             Ok(release_fixture("0.7.32", &"a".repeat(40))),
@@ -1166,7 +1293,7 @@ print('ready')
         )
         .unwrap();
         assert_eq!(newer_bundle.source, "bundled");
-        assert_eq!(newer_bundle.build.2.version, "0.7.33");
+        assert_eq!(newer_bundle.manifest.version, "0.7.33");
         assert!(newer_bundle.release_check_error.is_none());
     }
 

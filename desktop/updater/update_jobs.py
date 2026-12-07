@@ -41,9 +41,33 @@ def inspect_jobs(path):
             'active_jobs': active[:10], 'recovery_jobs': recovery[:10]}
 
 
-if __name__ == '__main__':
-    path = Path('/var/lib/dockyard/state.db')
+def checked_snapshot(path):
+    path = Path(path)
     st = path.lstat()
     if not stat.S_ISREG(st.st_mode) or st.st_uid != 0 or st.st_mode & 0o022:
         raise RuntimeError('Dockyard database permissions require inspection')
-    print(json.dumps(inspect_jobs(path)))
+    return inspect_jobs(path)
+
+
+def preview(path):
+    # These fixed codes can cross SSH without exposing any job contents.
+    try:
+        return checked_snapshot(path)
+    except FileNotFoundError:
+        return {'error': 'missing'}
+    except PermissionError:
+        return {'error': 'access'}
+    except sqlite3.OperationalError as exc:
+        return {'error': 'busy' if 'locked' in str(exc) or 'busy' in str(exc) else 'query'}
+    except sqlite3.DatabaseError:
+        return {'error': 'database'}
+    except (TypeError, ValueError):
+        return {'error': 'metadata'}
+    except RuntimeError as exc:
+        if str(exc).startswith('Dockyard database permissions'):
+            return {'error': 'mode'}
+        return {'error': 'metadata'}
+
+
+if __name__ == '__main__':
+    print(json.dumps(preview('/var/lib/dockyard/state.db')))

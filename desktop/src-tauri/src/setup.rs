@@ -30,6 +30,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 #[path = "setup_upload.rs"]
 mod upload;
+pub(crate) use upload::{upload_io_problem, write_chunks as write_upload_chunks};
 
 const PROBE: &str = r#"set -eu
 ID=
@@ -465,7 +466,7 @@ pub fn inspect(app: &tauri::AppHandle, request: Request) -> Result<Plan, String>
 }
 
 pub fn binary(app: &tauri::AppHandle, name: &str) -> Result<Vec<u8>, String> {
-    if !matches!(name, "dockyard" | "dockyardctl" | "dockyard-migrator") {
+    if !matches!(name, "dockyard" | "dockyardctl") {
         return Err("Invalid installer binary".into());
     }
     let path = app

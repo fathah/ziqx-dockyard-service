@@ -226,7 +226,7 @@ export default function ServerMigration({
     install = false,
   ) {
     if (!activeServer || !destination) return;
-    setBusy(install ? "Setting up the migrator…" : "Checking migrators…");
+    setBusy(install ? "Installing the GitHub release on the server…" : "Checking migrators…");
     const checked = { ...helpers };
     try {
       for (const side of check) {

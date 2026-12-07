@@ -5,6 +5,7 @@ export type ServerUpdateState = {
   preview: ServerUpdatePreview | null;
   busy: boolean;
   error: string;
+  progress: string;
   attempted: boolean;
   checkedAt: number | null;
 };
@@ -29,7 +30,7 @@ const explain = (error: unknown) =>
 // a fresh app launch creates a new cache and checks again after unlocking.
 export function createServerUpdateCache(
   inspect: () => Promise<ServerUpdatePreview>,
-  install: (expected: ServerUpdatePreview) => Promise<string>,
+  install: (expected: ServerUpdatePreview, report: (message: string) => void) => Promise<string>,
   now: () => number = Date.now,
 ) {
   function createEntry() {
@@ -38,6 +39,7 @@ export function createServerUpdateCache(
       busy: false,
       error: "",
       attempted: false,
+      progress: "",
       checkedAt: null,
     };
     let generation = 0;
@@ -102,9 +104,9 @@ export function createServerUpdateCache(
           return false;
         const token = generation;
         installing = true;
-        set({ busy: true, error: "" });
+        set({ busy: true, error: "", progress: "Waiting to begin the update…" });
         try {
-          await install(expected);
+          await install(expected, (progress) => { if (installing) set({ progress }); });
           set({
             preview: {
               ...expected,
@@ -129,7 +131,7 @@ export function createServerUpdateCache(
           return false;
         } finally {
           installing = false;
-          set({ busy: false });
+          set({ busy: false, progress: "" });
         }
       },
     };

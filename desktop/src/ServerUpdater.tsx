@@ -18,6 +18,7 @@ export default function ServerUpdater({
   const {
     preview,
     busy: updateBusy,
+    progress,
     error: updateError,
     check,
     apply,
@@ -127,7 +128,7 @@ export default function ServerUpdater({
               ? "Version unavailable"
               : `v${preview.candidate_version}`}
           </span>
-          {preview.update_available && !review && (
+          {preview.update_available && !review && !progress && (
             <Button
               type="button"
               className="button primary"
@@ -139,6 +140,7 @@ export default function ServerUpdater({
           )}
         </div>
       )}
+      {progress && <p role="status">{progress}</p>}
       {preview?.release_check_error && (
         <div className="server-update-release-error" role="status">
           <p>
@@ -192,7 +194,7 @@ export default function ServerUpdater({
           current Go build to enable in-app updates.
         </p>
       )}
-      {review && (
+      {review && !progress && (
         <div className="server-updater-review">
           <h3>Update Dockyard on your VPS?</h3>
           <p>
