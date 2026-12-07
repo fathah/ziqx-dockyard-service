@@ -5,6 +5,32 @@ use std::io::{ErrorKind, Read, Write};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
+#[derive(Debug)]
+pub(super) enum RelayError {
+    DestinationDisconnected(String),
+    Other(String),
+}
+
+impl From<String> for RelayError {
+    fn from(error: String) -> Self {
+        Self::Other(error)
+    }
+}
+
+impl From<&str> for RelayError {
+    fn from(error: &str) -> Self {
+        Self::Other(error.into())
+    }
+}
+
+impl From<RelayError> for String {
+    fn from(error: RelayError) -> Self {
+        match error {
+            RelayError::DestinationDisconnected(message) | RelayError::Other(message) => message,
+        }
+    }
+}
+
 // Large scans can legitimately produce no stdout for minutes. Poll the session
 // lease while waiting for network I/O, including while the destination is slow.
 pub(super) struct Stream<'a> {
@@ -23,7 +49,6 @@ impl<'a> Stream<'a> {
         lease: &'a terminal::Lease,
     ) -> Result<Self, String> {
         let ch = open_remote(ssh, host, op, args, lease)?;
-        ssh.set_keepalive(true, 20);
         ssh.set_blocking(false);
         Ok(Self {
             ssh,
@@ -34,19 +59,14 @@ impl<'a> Stream<'a> {
         })
     }
     fn blocking(&self, timeout_ms: u32) {
-        // libssh2 also uses the next keepalive deadline as a blocking socket
-        // timeout. A channel reused after a transfer must get its full timeout.
-        self.ssh.set_keepalive(false, 0);
         self.ssh.set_timeout(timeout_ms);
         self.ssh.set_blocking(true);
     }
     fn idle(&self) -> Result<(), String> {
         self.lease.check()?;
-        if let Err(e) = self.ssh.keepalive_send() {
-            if e.code() != ssh2::ErrorCode::Session(-37) {
-                return Err(interrupted(self.host, &self.operation, "keepalive", e.code()));
-            }
-        }
+        // libssh2 requires the same pending operation after EAGAIN. Sending
+        // an SSH keepalive here can leave a different packet pending. The
+        // underlying TCP socket handles idle peer detection independently.
         std::thread::sleep(Duration::from_millis(15));
         Ok(())
     }
@@ -56,30 +76,75 @@ impl<'a> Stream<'a> {
             match self.ch.read(b) {
                 Ok(n) => return Ok(n),
                 Err(e) if e.kind() == ErrorKind::WouldBlock => self.idle()?,
-                Err(e) => return Err(interrupted(self.host, &self.operation, "read stream", io_reason(self.ssh, &e))),
+                Err(e) => {
+                    return Err(interrupted(
+                        self.host,
+                        &self.operation,
+                        "read stream",
+                        io_reason(self.ssh, &e),
+                    ))
+                }
             }
         }
     }
-    pub(super) fn write(&mut self, mut b: &[u8]) -> Result<(), String> {
+    pub(super) fn write(&mut self, b: &[u8]) -> Result<(), String> {
+        self.write_payload(b).map_err(String::from)
+    }
+    pub(super) fn write_payload(&mut self, mut b: &[u8]) -> Result<(), RelayError> {
+        let mut last_progress = Instant::now();
         while !b.is_empty() {
             self.lease.check()?;
             match self.ch.write(b) {
-                Ok(0) => return Err(self.failure("write stream", "zero-byte write".into())),
-                Ok(n) => b = &b[n..],
-                Err(e) if e.kind() == ErrorKind::WouldBlock && !self.ch.eof() => self.idle()?,
-                Err(e) => return Err(self.failure("write stream", io_reason(self.ssh, &e))),
+                Ok(n) if n > 0 => {
+                    b = &b[n..];
+                    last_progress = Instant::now();
+                    continue;
+                }
+                // A full channel window can report zero or WouldBlock.
+                Ok(_) => {}
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                Err(e) => {
+                    let code = ssh2::Error::last_session_error(self.ssh).map(|e| e.code());
+                    let disconnected = matches!(
+                        code,
+                        Some(ssh2::ErrorCode::Session(-7 | -9 | -13 | -30 | -43 | -45))
+                    );
+                    let cause = io_reason(self.ssh, &e);
+                    return Err(self.failure("write stream", cause, disconnected));
+                }
             }
+            if self.ch.eof() {
+                return Err(self.failure("write stream", "channel closed".into(), false));
+            }
+            if last_progress.elapsed() >= Duration::from_secs(120) {
+                return Err(self.failure(
+                    "write stream",
+                    "no write progress for 120 seconds".into(),
+                    true,
+                ));
+            }
+            self.idle()?;
         }
         Ok(())
     }
-    fn failure(&mut self, step: &str, cause: String) -> String {
+    fn failure(&mut self, step: &str, cause: String, disconnected: bool) -> RelayError {
         self.blocking(3000);
         let mut code = Zeroizing::new(String::new());
         let _ = self.ch.stderr().take(4096).read_to_string(&mut code);
-        if code.is_empty() {
-            interrupted(self.host, &self.operation, step, cause)
+        if !code.is_empty() {
+            return helper_error(
+                self.host,
+                &self.operation,
+                &code,
+                self.ch.exit_status().ok(),
+            )
+            .into();
+        }
+        let message = interrupted(self.host, &self.operation, step, cause);
+        if disconnected {
+            RelayError::DestinationDisconnected(message)
         } else {
-            helper_error(self.host, &self.operation, &code, self.ch.exit_status().ok())
+            RelayError::Other(message)
         }
     }
     pub(super) fn eof(&mut self) -> Result<(), String> {
@@ -87,7 +152,7 @@ impl<'a> Stream<'a> {
             match self.ch.send_eof() {
                 Ok(()) => return Ok(()),
                 Err(e) if e.code() == ssh2::ErrorCode::Session(-37) => self.idle()?,
-                Err(e) => return Err(self.failure("send EOF", e.code().to_string())),
+                Err(e) => return Err(self.failure("send EOF", e.code().to_string(), false).into()),
             }
         }
     }
@@ -98,11 +163,28 @@ impl<'a> Stream<'a> {
             .stderr()
             .take(4096)
             .read_to_string(&mut code)
-            .map_err(|e| interrupted(self.host, &self.operation, "read helper status", io_reason(self.ssh, &e)))?;
-        self.ch.wait_close().map_err(|e| interrupted(self.host, &self.operation, "close channel", e.code()))?;
-        let status = self.ch.exit_status().map_err(|e| interrupted(self.host, &self.operation, "read exit status", e.code()))?;
+            .map_err(|e| {
+                interrupted(
+                    self.host,
+                    &self.operation,
+                    "read helper status",
+                    io_reason(self.ssh, &e),
+                )
+            })?;
+        self.ch
+            .wait_close()
+            .map_err(|e| interrupted(self.host, &self.operation, "close channel", e.code()))?;
+        let status = self
+            .ch
+            .exit_status()
+            .map_err(|e| interrupted(self.host, &self.operation, "read exit status", e.code()))?;
         if status != 0 {
-            return Err(helper_error(self.host, &self.operation, &code, Some(status)));
+            return Err(helper_error(
+                self.host,
+                &self.operation,
+                &code,
+                Some(status),
+            ));
         }
         self.lease.check()
     }
@@ -167,26 +249,26 @@ impl Stream<'_> {
         dest: &mut Stream<'_>,
         mut inspect: impl FnMut(&[u8]),
         mut progress: impl FnMut(u64),
-    ) -> Result<u64, String> {
+    ) -> Result<u64, RelayError> {
         let mut sent = 0;
         let mut last = Instant::now();
-        let mut buffer = Zeroizing::new(vec![0u8; 64 << 10]);
+        let mut buffer = Zeroizing::new(vec![0u8; 4 + (64 << 10)]);
         loop {
             let mut size = [0; 4];
             self.exact(&mut size)?;
             let n = u32::from_be_bytes(size) as usize;
-            if n > buffer.len() {
+            if n > buffer.len() - 4 {
                 return Err("Invalid migration archive frame.".into());
             }
-            dest.write(&size)?;
+            buffer[..4].copy_from_slice(&size);
+            self.exact(&mut buffer[4..4 + n])?;
+            dest.write_payload(&buffer[..4 + n])?;
             if n == 0 {
                 break;
             }
-            self.exact(&mut buffer[..n])?;
-            dest.write(&buffer[..n])?;
-            inspect(&buffer[..n]);
+            inspect(&buffer[4..4 + n]);
             sent += n as u64;
-            if last.elapsed() >= Duration::from_millis(500) {
+            if sent == n as u64 || last.elapsed() >= Duration::from_millis(500) {
                 progress(sent);
                 last = Instant::now();
             }

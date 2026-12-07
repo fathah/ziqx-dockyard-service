@@ -669,7 +669,11 @@ async fn prepare_project(
         }
         lease.check()?;
         let folder_copy = if let Some(updates) = on_progress.as_ref() {
-            Some(folder::transfer(&source,&from,&dest,&to,&expected,&lease,updates,verify_only)?)
+            Some(folder::transfer((&source, &from), (&dest, &to), &expected, &lease, updates, verify_only, || {
+                let source = from.connect(&app)?;
+                lease.check()?;
+                Ok((source, to.connect(&app)?))
+            })?)
         } else {None};
         Ok(PreparationResult{configuration:expected,folder_copy})
     }).await

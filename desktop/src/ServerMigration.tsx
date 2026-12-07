@@ -84,7 +84,7 @@ export default function ServerMigration({
   const [projectError, setProjectError] = useState("");
   const [projectAttempt, setProjectAttempt] = useState(0);
   const [busy, setBusy] = useState("");
-  const [error, setError] = useState("");
+  const [error, setError] = useState<{title: string; message: string} | null>(null);
   const [report, setReport] = useState<api.MigrationPreflight | null>(null);
   const [task, setTask] = useState<Task>("setup");
   const panel = useRef<HTMLElement>(null);
@@ -218,7 +218,7 @@ export default function ServerMigration({
   function clearResult() {
     setReceipt(null);
     setFolderDetails("");
-    setError("");
+    setError(null);
   }
 
   async function checkHelpers(
@@ -278,9 +278,11 @@ export default function ServerMigration({
       setReceipt(
         await api.copyProjectFolder(selection, verifyOnly, (progress) => {
           phase = progress.phase;
-          bytes = Math.max(bytes, progress.bytes);
+          bytes = progress.bytes;
           setBusy(
-            progress.phase === "scan"
+            progress.phase === "reconnect"
+              ? "Destination connection interrupted. Reconnecting to restart the folder copy…"
+              : progress.phase === "scan"
               ? "Reading the project folder…"
               : progress.phase === "verify"
                 ? "Verifying the destination backup…"
@@ -291,7 +293,10 @@ export default function ServerMigration({
       setCheckedAt(new Date().toLocaleString());
     } catch (cause) {
       const detail = String(cause);
-      setError(detail.split("\n\n")[0]);
+      setError({
+        title: verifyOnly ? "Folder verification stopped" : "Folder copy stopped",
+        message: detail.split("\n\n")[0],
+      });
       setFolderDetails([
         new Date().toISOString(),
         `Project: ${projectName || project}`,
@@ -644,8 +649,8 @@ export default function ServerMigration({
               </div>
               {error && (
                 <div className="migration-notice" role="alert">
-                  <strong>File verification stopped</strong>
-                  <p>{error}</p>
+                  <strong>{error.title}</strong>
+                  <p>{error.message}</p>
                   {folderDetails && <details>
                     <summary>Show details</summary>
                     <pre style={{whiteSpace: "pre-wrap", overflowWrap: "anywhere"}}>{folderDetails}</pre>

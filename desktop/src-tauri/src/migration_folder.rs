@@ -1,4 +1,9 @@
-use super::{hex_digest, mongo::Progress, stream::Stream, Host, Receipt};
+use super::{
+    hex_digest,
+    mongo::Progress,
+    stream::{RelayError, Stream},
+    Host, Receipt,
+};
 use crate::terminal;
 use serde::{Deserialize, Serialize};
 use ssh2::Session;
@@ -31,17 +36,51 @@ pub struct FolderReceipt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
 }
-#[allow(clippy::too_many_arguments)]
 pub(super) fn transfer(
-    src: &Session,
-    from: &Host,
-    dst: &Session,
-    to: &Host,
+    source: (&Session, &Host),
+    destination: (&Session, &Host),
     config: &Receipt,
     lease: &terminal::Lease,
     updates: &Channel<Progress>,
     verify_only: bool,
+    reconnect: impl FnOnce() -> Result<(Session, Session), String>,
 ) -> Result<FolderReceipt, String> {
+    let mut snapshot = None;
+    match transfer_once(
+        source,
+        destination,
+        config,
+        lease,
+        updates,
+        verify_only,
+        &mut snapshot,
+    ) {
+        Err(RelayError::DestinationDisconnected(_)) if !verify_only => {
+            // The source completion seal has not been sent. The receiver
+            // discards its incomplete tree; never append to a broken stream.
+            lease.check()?;
+            let _ = updates.send(Progress {
+                phase: "reconnect",
+                bytes: 0,
+            });
+            let (src, dst) = reconnect()?;
+            lease.check()?;
+            transfer_once((&src, source.1), (&dst, destination.1), config, lease, updates, false, &mut snapshot)
+                .map_err(|e| format!("{}\n\nThe folder copy was restarted once after a destination write interruption.", String::from(e)))
+        }
+        result => result.map_err(String::from),
+    }
+}
+
+fn transfer_once(
+    (src, from): (&Session, &Host),
+    (dst, to): (&Session, &Host),
+    config: &Receipt,
+    lease: &terminal::Lease,
+    updates: &Channel<Progress>,
+    verify_only: bool,
+    first_snapshot: &mut Option<Snapshot>,
+) -> Result<FolderReceipt, RelayError> {
     let args = [
         from.id.as_str(),
         to.id.as_str(),
@@ -90,6 +129,13 @@ pub(super) fn transfer(
     {
         return Err("The project folder changed. Refresh the migration.".into());
     }
+    if first_snapshot
+        .as_ref()
+        .is_some_and(|first| first != &snapshot)
+    {
+        return Err("The source folder changed before the connection was restored. Review it and start a new copy.".into());
+    }
+    let snapshot = first_snapshot.insert(snapshot);
     let mut dest = Stream::open(
         dst,
         to,
@@ -101,7 +147,7 @@ pub(super) fn transfer(
         &args,
         lease,
     )?;
-    dest.write(&head)?;
+    dest.write_payload(&head)?;
     let mut bytes = 0;
     if verify_only {
         source.end()?;
@@ -121,7 +167,7 @@ pub(super) fn transfer(
     let receipt: FolderReceipt =
         serde_json::from_slice(&dest.line()?).map_err(|_| "Invalid destination folder receipt.")?;
     dest.end()?;
-    if snapshot != receipt.snapshot
+    if *snapshot != receipt.snapshot
         || !receipt.backup.starts_with('/')
         || !receipt
             .project_path
@@ -158,22 +204,69 @@ mod tests {
         )
         .unwrap();
         let config = receipt(&result, &selection, "release-a").unwrap();
-        let updates = Channel::new(|_| Ok(()));
-        for verify_only in [false, true] {
-            let r = transfer(
-                &src,
-                &from,
-                &dst,
-                &to,
-                &config,
-                &lease,
-                &updates,
-                verify_only,
-            )
-            .unwrap();
-            assert!(r.installed);
-            assert_eq!(r.project_path, "/docker/site");
-            assert!(r.snapshot.entries > 5);
-        }
+        // Interrupt an actual TCP connection after a complete payload frame.
+        // Keep a Session clone alive so the fd cannot be reused by a retry.
+        let destination = dst.clone();
+        let interrupted = std::sync::atomic::AtomicBool::new(false);
+        let updates = Channel::new(move |body| {
+            use std::os::fd::AsRawFd;
+            let event = body.deserialize::<serde_json::Value>().unwrap();
+            if event["phase"] == "transfer"
+                && event["bytes"].as_u64().unwrap() > 0
+                && !interrupted.swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
+                assert_eq!(
+                    unsafe { libc::shutdown(destination.as_raw_fd(), libc::SHUT_RDWR) },
+                    0
+                );
+            }
+            Ok(())
+        });
+        let mut reconnected = false;
+        let copied = transfer(
+            (&src, &from),
+            (&dst, &to),
+            &config,
+            &lease,
+            &updates,
+            false,
+            || {
+                reconnected = true;
+                Ok((fixture_connection("old").0, fixture_connection("new").0))
+            },
+        )
+        .unwrap();
+        assert!(reconnected && copied.installed);
+        assert!(copied.snapshot.bytes > 608256);
+        let healthy = fixture_connection("new").0;
+        let verified = transfer(
+            (&src, &from),
+            (&healthy, &to),
+            &config,
+            &lease,
+            &Channel::new(|_| Ok(())),
+            true,
+            || panic!("verification must not replay a copy"),
+        )
+        .unwrap();
+        assert!(verified.installed && verified.snapshot == copied.snapshot);
+        assert_eq!(verified.project_path, "/docker/site");
+
+        // A reconnect must never accept a different source tree, even when
+        // the project, release and configuration digest still match.
+        let mut previous = Some(copied.snapshot);
+        previous.as_mut().unwrap().witness = "0".repeat(64);
+        let changed = transfer_once(
+            (&src, &from),
+            (&healthy, &to),
+            &config,
+            &lease,
+            &Channel::new(|_| Ok(())),
+            false,
+            &mut previous,
+        );
+        assert!(
+            matches!(changed, Err(RelayError::Other(message)) if message.contains("source folder changed"))
+        );
     }
 }

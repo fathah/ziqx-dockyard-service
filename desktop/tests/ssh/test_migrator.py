@@ -241,6 +241,7 @@ from pathlib import Path
 p = Path('/docker/site')
 (p/'uploads/nested').mkdir(parents=True)
 (p/'uploads/nested/.hidden').write_bytes(bytes(range(256)))
+(p/'uploads/relay-fixture.bin').write_bytes(os.urandom(3 << 20))
 os.setxattr(p/'uploads/nested/.hidden',b'user.fixture',b'folder-test')
 os.link(p/'uploads/nested/.hidden', p/'second-link')
 os.symlink('uploads/nested/.hidden', p/'relative-link')

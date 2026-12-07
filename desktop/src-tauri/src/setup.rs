@@ -294,6 +294,10 @@ pub(crate) fn connect(
     }
     let tcp = TcpStream::connect_timeout(&SocketAddr::new(ip, port), Duration::from_secs(12))
         .map_err(|_| "Cannot reach the server over SSH. Check its IP, SSH port, and firewall")?;
+    // Keep idle migration connections alive without interleaving SSH packets
+    // with an in-flight nonblocking channel write.
+    let keepalive = socket2::TcpKeepalive::new().with_time(Duration::from_secs(20));
+    let _ = socket2::SockRef::from(&tcp).set_tcp_keepalive(&keepalive);
     let mut session = SshSession::new().map_err(|_| "Cannot initialize SSH")?;
     session.set_tcp_stream(tcp);
     session.set_timeout(15000);
