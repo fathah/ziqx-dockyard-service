@@ -319,6 +319,7 @@ pub mod volumes;
 // into diagnostics. Remote stderr may contain paths, configuration or secrets.
 fn interrupted(host: &Host, mode: &str, step: &str, reason: impl std::fmt::Display) -> String {
     let advice = match mode {
+        "stage" | "verify" => "Dockyard could not confirm the destination configuration. Check its SSH connection and retry. Dockyard will verify any saved configuration first.",
         "check" | "setup" => "Check server readiness again. If setup is still required, retry the helper installation.",
         _ => "Check the migrator and verify the operation again.",
     };
@@ -344,33 +345,84 @@ fn io_reason(session: &Session, error: &std::io::Error) -> String {
     }
 }
 
+#[derive(Debug)]
+enum RemoteFailure {
+    Disconnected(String),
+    StageMissing(String),
+    Other(String),
+}
+
+impl RemoteFailure {
+    fn transport(message: String, code: Option<ssh2::ErrorCode>) -> Self {
+        match code {
+            Some(ssh2::ErrorCode::Session(-7 | -9 | -13 | -30 | -43 | -45)) => {
+                Self::Disconnected(message)
+            }
+            _ => Self::Other(message),
+        }
+    }
+}
+
+impl From<String> for RemoteFailure {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+impl From<RemoteFailure> for String {
+    fn from(error: RemoteFailure) -> String {
+        match error {
+            RemoteFailure::Disconnected(message)
+            | RemoteFailure::StageMissing(message)
+            | RemoteFailure::Other(message) => message,
+        }
+    }
+}
+
 fn open_remote(
     session: &Session,
     host: &Host,
     mode: &str,
     args: &[&str],
     lease: &terminal::Lease,
-) -> Result<ssh2::Channel, String> {
+) -> Result<ssh2::Channel, RemoteFailure> {
     // Editing an unmanaged Compose file runs entirely in the bootstrap.
-    let release = if mode == "folder-compose" { None } else { Some(updater::migrator_release()?) };
+    let release = if mode == "folder-compose" {
+        None
+    } else {
+        Some(updater::migrator_release()?)
+    };
     let hash = release.as_ref().map_or("unused", |(_, hash)| hash.as_str());
-    let setup_commit = release.as_ref().filter(|_| mode == "setup").map(|(commit, _)| commit.as_str());
+    let setup_commit = release
+        .as_ref()
+        .filter(|_| mode == "setup")
+        .map(|(commit, _)| commit.as_str());
     let fields = [mode, hash, &host.id, &host.key, &host.pin];
     let mut command = format!("python3 -c '{}'", BOOTSTRAP.replace('\'', "'\\''"));
-    for arg in fields.into_iter().chain(setup_commit).chain(args.iter().copied()) {
+    for arg in fields
+        .into_iter()
+        .chain(setup_commit)
+        .chain(args.iter().copied())
+    {
         if arg.is_empty()
             || !arg
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
         {
-            return Err("Invalid migrator request.".into());
+            return Err(RemoteFailure::Other("Invalid migrator request.".into()));
         }
         command.push_str(&format!(" '{arg}'"));
     }
     lease.check()?;
     session.set_timeout(if mode == "setup" { 120000 } else { 60000 });
-    let mut ch = session.channel_session().map_err(|e| interrupted(host, mode, "open channel", e.code()))?;
-    ch.exec(&command).map_err(|e| interrupted(host, mode, "execute migrator", e.code()))?;
+    let failure = |step, e: ssh2::Error| {
+        RemoteFailure::transport(interrupted(host, mode, step, e.code()), Some(e.code()))
+    };
+    let mut ch = session
+        .channel_session()
+        .map_err(|e| failure("open channel", e))?;
+    ch.exec(&command)
+        .map_err(|e| failure("execute migrator", e))?;
     Ok(ch)
 }
 
@@ -383,31 +435,65 @@ fn remote(
     limit: usize,
     lease: &terminal::Lease,
 ) -> Result<Zeroizing<Vec<u8>>, String> {
+    remote_checked(session, host, mode, args, input, limit, lease, || {}).map_err(String::from)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn remote_checked(
+    session: &Session,
+    host: &Host,
+    mode: &str,
+    args: &[&str],
+    input: Option<&[u8]>,
+    limit: usize,
+    lease: &terminal::Lease,
+    request_sent: impl FnOnce(),
+) -> Result<Zeroizing<Vec<u8>>, RemoteFailure> {
+    let io_failure = |step, e: std::io::Error| {
+        let code = ssh2::Error::last_session_error(session).map(|e| e.code());
+        RemoteFailure::transport(interrupted(host, mode, step, io_reason(session, &e)), code)
+    };
+    let ssh_failure = |step, e: ssh2::Error| {
+        RemoteFailure::transport(interrupted(host, mode, step, e.code()), Some(e.code()))
+    };
     let mut ch = open_remote(session, host, mode, args, lease)?;
     if let Some(bytes) = input {
         for chunk in bytes.chunks(64 * 1024) {
             lease.check()?;
-            ch.write_all(chunk).map_err(|e| interrupted(host, mode, "write input", io_reason(session, &e)))?;
+            ch.write_all(chunk)
+                .map_err(|e| io_failure("write input", e))?;
         }
     }
-    ch.send_eof().map_err(|e| interrupted(host, mode, "send EOF", e.code()))?;
+    ch.send_eof().map_err(|e| ssh_failure("send EOF", e))?;
+    request_sent();
     let mut bytes = Zeroizing::new(Vec::new());
     Read::by_ref(&mut ch)
         .take((limit + 1) as u64)
         .read_to_end(&mut bytes)
-        .map_err(|e| interrupted(host, mode, "read output", io_reason(session, &e)))?;
+        .map_err(|e| io_failure("read output", e))?;
     if bytes.len() > limit {
-        return Err("The migrator response exceeded its size limit.".into());
+        return Err(RemoteFailure::Other(
+            "The migrator response exceeded its size limit.".into(),
+        ));
     }
     let mut diagnostic = Zeroizing::new(String::new());
     ch.stderr()
         .take(4096)
         .read_to_string(&mut diagnostic)
-        .map_err(|e| interrupted(host, mode, "read helper status", io_reason(session, &e)))?;
-    ch.wait_close().map_err(|e| interrupted(host, mode, "close channel", e.code()))?;
-    let status = ch.exit_status().map_err(|e| interrupted(host, mode, "read exit status", e.code()))?;
+        .map_err(|e| io_failure("read helper status", e))?;
+    ch.wait_close()
+        .map_err(|e| ssh_failure("close channel", e))?;
+    let status = ch
+        .exit_status()
+        .map_err(|e| ssh_failure("read exit status", e))?;
     if status != 0 {
-        return Err(helper_error(host, mode, &diagnostic, Some(status)));
+        let message = helper_error(host, mode, &diagnostic, Some(status));
+        if mode == "verify"
+            && diagnostic.trim().lines().last().map(str::trim) == Some("MIGRATION_STAGE_MISSING")
+        {
+            return Err(RemoteFailure::StageMissing(message));
+        }
+        return Err(RemoteFailure::Other(message));
     }
     lease.check()?;
     Ok(bytes)
@@ -541,6 +627,82 @@ fn read_receipt(
     Ok(r)
 }
 
+// Only the destination's configuration stage supports this recovery. Verify
+// reads and hashes the private digest directory. Stage atomically publishes it.
+fn ensure_configuration(
+    dest: &mut Session,
+    host: &Host,
+    expected: &Receipt,
+    lease: &terminal::Lease,
+    export: Option<impl FnOnce() -> Result<Zeroizing<Vec<u8>>, String>>,
+    reconnect: impl FnOnce() -> Result<Session, String>,
+    progress: impl Fn(&'static str),
+) -> Result<(), String> {
+    let selection = [
+        expected.source.as_str(),
+        &expected.destination,
+        &expected.project,
+        &expected.service,
+    ];
+    let args = [
+        selection[0],
+        selection[1],
+        selection[2],
+        selection[3],
+        &expected.digest,
+    ];
+    let validate = |bytes: &[u8]| -> Result<(), RemoteFailure> {
+        if receipt(bytes, &selection, &expected.release)? != *expected {
+            return Err(RemoteFailure::Other(
+                "The destination configuration differs from the reviewed source.".into(),
+            ));
+        }
+        Ok(())
+    };
+    let mut export = export;
+    let mut bundle = None;
+    let mut sync = |dest: &Session| -> Result<(), RemoteFailure> {
+        lease.check()?;
+        let verify = || remote_checked(dest, host, "verify", &args, None, 128 << 10, lease, || {});
+        progress("config_verify");
+        match verify() {
+            Ok(bytes) => return validate(&bytes),
+            Err(RemoteFailure::StageMissing(_)) if export.is_some() || bundle.is_some() => {}
+            Err(error) => return Err(error),
+        }
+        if let Some(export) = export.take() {
+            progress("config_export");
+            bundle = Some(export()?);
+        }
+        progress("config_stage");
+        let staged = remote_checked(
+            dest,
+            host,
+            "stage",
+            &args,
+            bundle.as_deref().map(Vec::as_slice),
+            128 << 10,
+            lease,
+            || progress("config_receipt"),
+        )?;
+        validate(&staged)?;
+        progress("config_verify");
+        validate(&verify()?)
+    };
+    match sync(dest) {
+        Err(RemoteFailure::Disconnected(first)) => {
+            lease.check()?;
+            progress("config_reconnect");
+            let context =
+                |last: String| format!("{last}\n\nFirst destination connection failure:\n{first}");
+            *dest = reconnect().map_err(&context)?;
+            lease.check()?;
+            sync(dest).map_err(|e| context(e.into()))
+        }
+        result => result.map_err(String::from),
+    }
+}
+
 #[derive(Serialize)]
 pub struct PreparationResult {
     #[serde(flatten)]
@@ -617,7 +779,7 @@ async fn prepare_project(
     native_task(&c, move || {
         lease.check()?;
         let source = from.connect(&app)?;
-        let dest = to.connect(&app)?;
+        let mut dest = to.connect(&app)?;
         let selection = [from.id.as_str(), to.id.as_str(), project.as_str(), service.as_str()];
         for (connection, host) in [(&source, &from), (&dest, &to)] {
             if probe(connection, host, &lease)?.state != HelperState::Ready {
@@ -652,28 +814,27 @@ async fn prepare_project(
                 return Err("Copy cancelled.".into());
             }
             native::authenticate_reason(&format!("Copy files for {project} to {}", to.name))?;
-            if !expected.files.is_empty() {
-                let pack = remote(&source, &from, "export", &args, None, MAX_WIRE, &lease)?;
-                let stored = remote(&dest, &to, "stage", &args, Some(&pack), 128 << 10, &lease)?;
-                if receipt(&stored, &selection, &release)? != expected {
-                    return Err("The stored configuration did not match the source.".into());
-                }
-            }
         }
 
         if !expected.files.is_empty() {
-            let verified = remote(&dest, &to, "verify", &args, None, 128 << 10, &lease)?;
-            if receipt(&verified, &selection, &release)? != expected || fingerprint()? != expected {
+            ensure_configuration(
+                &mut dest, &to, &expected, &lease,
+                (!verify_only).then_some(|| remote(&source, &from, "export", &args, None, MAX_WIRE, &lease)),
+                || to.connect(&app),
+                |phase| {
+                    if let Some(updates) = &on_progress {
+                        let _ = updates.send(mongo::Progress { phase, bytes: 0 });
+                    }
+                },
+            )?;
+            if fingerprint()? != expected {
                 return Err("The source or staged configuration changed during verification. Run verification again.".into());
             }
         }
         lease.check()?;
         let folder_copy = if let Some(updates) = on_progress.as_ref() {
-            Some(folder::transfer((&source, &from), (&dest, &to), &expected, &lease, updates, verify_only, || {
-                let source = from.connect(&app)?;
-                lease.check()?;
-                Ok((source, to.connect(&app)?))
-            })?)
+            Some(folder::transfer((&source, &from), (&dest, &to), &expected, &lease, updates, verify_only,
+                || to.connect(&app), || from.connect(&app))?)
         } else {None};
         Ok(PreparationResult{configuration:expected,folder_copy})
     }).await
@@ -771,7 +932,7 @@ mod tests {
     #[ignore = "run via desktop/tests/ssh/test_migrator.py"]
     fn pinned_ssh_relay() {
         let (source, from) = fixture_connection("old");
-        let (dest, to) = fixture_connection("new");
+        let (mut dest, to) = fixture_connection("new");
         let lease = terminal::Lease {
             generation: Default::default(),
             expected: 0,
@@ -798,9 +959,93 @@ mod tests {
         .unwrap();
         let mut args = choice.to_vec();
         args.push(&expected.digest);
-        let bundle = remote(&source, &from, "export", &args, None, MAX_WIRE, &lease).unwrap();
-        let staged = remote(&dest, &to, "stage", &args, Some(&bundle), 128 << 10, &lease).unwrap();
-        assert!(receipt(&staged, &choice, "release-a").unwrap() == expected);
+        let missing = ensure_configuration(
+            &mut dest,
+            &to,
+            &expected,
+            &lease,
+            None::<fn() -> Result<Zeroizing<Vec<u8>>, String>>,
+            || panic!("missing configuration is a helper response"),
+            |_| {},
+        )
+        .unwrap_err();
+        assert!(missing.contains("MIGRATION_STAGE_MISSING"));
+
+        // Lose the actual SSH reply after the helper publishes the digest.
+        // An independent pinned session confirms publication before the cut.
+        use std::{
+            cell::Cell,
+            os::fd::AsRawFd,
+            time::{Duration, Instant},
+        };
+        let observer = fixture_connection("new").0;
+        let socket = dest.clone();
+        let stages = Cell::new(0);
+        let reconnects = Cell::new(0);
+        ensure_configuration(
+            &mut dest,
+            &to,
+            &expected,
+            &lease,
+            Some(|| remote(&source, &from, "export", &args, None, MAX_WIRE, &lease)),
+            || {
+                reconnects.set(reconnects.get() + 1);
+                Ok(fixture_connection("new").0)
+            },
+            |phase| {
+                if phase != "config_receipt" {
+                    return;
+                }
+                stages.set(stages.get() + 1);
+                let deadline = Instant::now() + Duration::from_secs(5);
+                loop {
+                    match remote_checked(
+                        &observer,
+                        &to,
+                        "verify",
+                        &args,
+                        None,
+                        128 << 10,
+                        &lease,
+                        || {},
+                    ) {
+                        Ok(saved) => {
+                            assert!(receipt(&saved, &choice, "release-a").unwrap() == expected);
+                            break;
+                        }
+                        Err(RemoteFailure::StageMissing(_)) if Instant::now() < deadline => {
+                            std::thread::sleep(Duration::from_millis(25))
+                        }
+                        Err(error) => panic!("fixture configuration was not published: {error:?}"),
+                    }
+                }
+                let fd = socket.as_raw_fd();
+                // Discard queued reply bytes before closing the fixture socket.
+                let mut discarded = [0u8; 4096];
+                while unsafe {
+                    libc::recv(
+                        fd,
+                        discarded.as_mut_ptr().cast(),
+                        discarded.len(),
+                        libc::MSG_DONTWAIT,
+                    )
+                } > 0
+                {}
+                assert_eq!(unsafe { libc::shutdown(fd, libc::SHUT_RDWR) }, 0);
+            },
+        )
+        .unwrap();
+        assert_eq!((stages.get(), reconnects.get()), (1, 1));
+        ensure_configuration(
+            &mut dest,
+            &to,
+            &expected,
+            &lease,
+            Some(|| panic!("a verified configuration must not be exported again")),
+            || panic!("verified configuration needs no reconnect"),
+            |_| {},
+        )
+        .unwrap();
         let verified = remote(&dest, &to, "verify", &args, None, 128 << 10, &lease).unwrap();
         assert!(receipt(&verified, &choice, "release-a").unwrap() == expected);
     }

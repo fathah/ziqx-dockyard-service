@@ -310,7 +310,16 @@ pub(crate) fn connect(
         (ssh2::MethodType::MacSc, "hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com,hmac-sha2-512,hmac-sha2-256"),
         (ssh2::MethodType::CompCs, "none"), (ssh2::MethodType::CompSc, "none"),
     ] { session.method_pref(kind, algorithms).map_err(|_| "Modern SSH algorithms unavailable")?; }
-    session.handshake().map_err(|_| "SSH handshake failed")?;
+    session.handshake().map_err(|error| {
+        let reason = match error.code() {
+            ssh2::ErrorCode::Session(-2 | -3) => "while exchanging SSH identification",
+            ssh2::ErrorCode::Session(-5 | -8 | -51) => "during algorithm negotiation",
+            ssh2::ErrorCode::Session(-9 | -30) => "because the server timed out",
+            ssh2::ErrorCode::Session(-7 | -13 | -43 | -45) => "during socket I/O",
+            _ => "before authentication",
+        };
+        format!("SSH handshake failed {reason} (libssh2 {})", error.code())
+    })?;
     let (key, _) = session
         .host_key()
         .ok_or("SSH server did not present a host key")?;

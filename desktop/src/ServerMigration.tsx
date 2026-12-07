@@ -23,6 +23,19 @@ import "./MigrationWorkspace.css";
 import * as api from "./api";
 import type { Profile, Project, SavedServer, Service } from "./types";
 
+const folderPhases: Record<string, string> = {
+  config_verify: "Checking the saved configuration on the destination",
+  config_export: "Reading the source configuration",
+  config_stage: "Sending the reviewed configuration",
+  config_receipt: "Waiting for the destination configuration receipt",
+  config_reconnect: "Reconnecting to check the saved configuration",
+  reconnect: "Reconnecting to the destination to restart the folder copy",
+  reconnect_source: "Reconnecting to the source to restart the folder copy",
+  scan: "Reading the project folder",
+  verify: "Verifying the destination backup",
+  transfer: "Copying the project folder",
+};
+
 const sourceBlockers: Record<string, string> = {
   PROJECT_BUSY:
     "The source project has a pending operation. Check Operations before retrying.",
@@ -266,7 +279,7 @@ export default function ServerMigration({
         : "Checking the project folder…",
     );
     let phase = "Checking migrators and project configuration";
-    let bytes = 0;
+    let bytes: number | undefined;
     try {
       const selection = {
         serverAccount: activeServer,
@@ -277,17 +290,12 @@ export default function ServerMigration({
       };
       setReceipt(
         await api.copyProjectFolder(selection, verifyOnly, (progress) => {
-          phase = progress.phase;
-          bytes = progress.bytes;
-          setBusy(
-            progress.phase === "reconnect"
-              ? "Destination connection interrupted. Reconnecting to restart the folder copy…"
-              : progress.phase === "scan"
-              ? "Reading the project folder…"
-              : progress.phase === "verify"
-                ? "Verifying the destination backup…"
-                : `Copying the project folder · ${(progress.bytes / 1048576).toFixed(1)} MiB`,
-          );
+          phase = folderPhases[progress.phase] ?? progress.phase;
+          if (progress.phase === "transfer" || (progress.phase === "verify" && !verifyOnly))
+            bytes = progress.bytes;
+          setBusy(progress.phase === "transfer"
+            ? `${phase} · ${(progress.bytes / 1048576).toFixed(1)} MiB`
+            : `${phase}…`);
         }),
       );
       setCheckedAt(new Date().toLocaleString());
@@ -304,7 +312,7 @@ export default function ServerMigration({
         `Destination: ${destination.profile.name}`,
         `Action: ${verifyOnly ? "Verify folder backup" : "Copy project folder"}`,
         `Last phase: ${phase}`,
-        `Last reported transfer: ${bytes} bytes`,
+        bytes === undefined ? "No folder transfer progress reported" : `Last reported transfer: ${bytes} bytes`,
         detail,
       ].join("\n"));
     } finally {

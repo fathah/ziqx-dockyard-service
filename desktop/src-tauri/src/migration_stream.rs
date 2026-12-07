@@ -1,4 +1,4 @@
-use super::{helper_error, interrupted, io_reason, open_remote, Host};
+use super::{helper_error, interrupted, io_reason, open_remote, Host, RemoteFailure};
 use crate::terminal;
 use ssh2::{Channel, Session};
 use std::io::{ErrorKind, Read, Write};
@@ -8,6 +8,7 @@ use zeroize::Zeroizing;
 #[derive(Debug)]
 pub(super) enum RelayError {
     DestinationDisconnected(String),
+    SourceOpenDisconnected(String),
     Other(String),
 }
 
@@ -26,7 +27,9 @@ impl From<&str> for RelayError {
 impl From<RelayError> for String {
     fn from(error: RelayError) -> Self {
         match error {
-            RelayError::DestinationDisconnected(message) | RelayError::Other(message) => message,
+            RelayError::DestinationDisconnected(message)
+            | RelayError::SourceOpenDisconnected(message)
+            | RelayError::Other(message) => message,
         }
     }
 }
@@ -48,6 +51,16 @@ impl<'a> Stream<'a> {
         args: &[&str],
         lease: &'a terminal::Lease,
     ) -> Result<Self, String> {
+        Self::open_checked(ssh, host, op, args, lease).map_err(String::from)
+    }
+
+    pub(super) fn open_checked(
+        ssh: &'a Session,
+        host: &'a Host,
+        op: &str,
+        args: &[&str],
+        lease: &'a terminal::Lease,
+    ) -> Result<Self, RemoteFailure> {
         let ch = open_remote(ssh, host, op, args, lease)?;
         ssh.set_blocking(false);
         Ok(Self {

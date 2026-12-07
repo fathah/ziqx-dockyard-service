@@ -2,7 +2,7 @@ use super::{
     hex_digest,
     mongo::Progress,
     stream::{RelayError, Stream},
-    Host, Receipt,
+    Host, Receipt, RemoteFailure,
 };
 use crate::terminal;
 use serde::{Deserialize, Serialize};
@@ -43,7 +43,8 @@ pub(super) fn transfer(
     lease: &terminal::Lease,
     updates: &Channel<Progress>,
     verify_only: bool,
-    reconnect: impl FnOnce() -> Result<(Session, Session), String>,
+    reconnect_destination: impl FnOnce() -> Result<Session, String>,
+    reconnect_source: impl FnOnce() -> Result<Session, String>,
 ) -> Result<FolderReceipt, String> {
     let mut snapshot = None;
     match transfer_once(
@@ -55,7 +56,7 @@ pub(super) fn transfer(
         verify_only,
         &mut snapshot,
     ) {
-        Err(RelayError::DestinationDisconnected(_)) if !verify_only => {
+        Err(RelayError::DestinationDisconnected(first)) if !verify_only => {
             // The source completion seal has not been sent. The receiver
             // discards its incomplete tree; never append to a broken stream.
             lease.check()?;
@@ -63,10 +64,40 @@ pub(super) fn transfer(
                 phase: "reconnect",
                 bytes: 0,
             });
-            let (src, dst) = reconnect()?;
+            let context =
+                |last: String| format!("{last}\n\nOriginal destination interruption:\n{first}");
+            let dst = reconnect_destination().map_err(&context)?;
+            // The interrupted export channel has closed. A new export can use
+            // the original authenticated source session and must match its snapshot.
+            let mut restart = |session: &Session| {
+                transfer_once(
+                    (session, source.1),
+                    (&dst, destination.1),
+                    config,
+                    lease,
+                    updates,
+                    false,
+                    &mut snapshot,
+                )
+            };
             lease.check()?;
-            transfer_once((&src, source.1), (&dst, destination.1), config, lease, updates, false, &mut snapshot)
-                .map_err(|e| format!("{}\n\nThe folder copy was restarted once after a destination write interruption.", String::from(e)))
+            match restart(source.0) {
+                Err(RelayError::SourceOpenDisconnected(source_error)) => {
+                    lease.check()?;
+                    let _ = updates.send(Progress {
+                        phase: "reconnect_source",
+                        bytes: 0,
+                    });
+                    let src = reconnect_source().map_err(|e| {
+                        context(format!(
+                            "{e}\n\nOriginal source interruption:\n{source_error}"
+                        ))
+                    })?;
+                    lease.check()?;
+                    restart(&src).map_err(|e| context(e.into()))
+                }
+                result => result.map_err(|e| context(e.into())),
+            }
         }
         result => result.map_err(String::from),
     }
@@ -93,7 +124,7 @@ fn transfer_once(
         let _ = updates.send(Progress { phase, bytes });
     };
     progress("scan", 0);
-    let mut source = Stream::open(
+    let mut source = Stream::open_checked(
         src,
         from,
         if verify_only {
@@ -103,7 +134,11 @@ fn transfer_once(
         },
         &args,
         lease,
-    )?;
+    )
+    .map_err(|e| match e {
+        RemoteFailure::Disconnected(message) => RelayError::SourceOpenDisconnected(message),
+        other => RelayError::Other(other.into()),
+    })?;
     source.eof()?;
     let head = source.line()?;
     let snapshot: Snapshot =
@@ -232,8 +267,9 @@ mod tests {
             false,
             || {
                 reconnected = true;
-                Ok((fixture_connection("old").0, fixture_connection("new").0))
+                Ok(fixture_connection("new").0)
             },
+            || panic!("a healthy source must keep its authenticated connection"),
         )
         .unwrap();
         assert!(reconnected && copied.installed);
@@ -247,10 +283,43 @@ mod tests {
             &Channel::new(|_| Ok(())),
             true,
             || panic!("verification must not replay a copy"),
+            || panic!("verification must not reconnect the source"),
         )
         .unwrap();
         assert!(verified.installed && verified.snapshot == copied.snapshot);
         assert_eq!(verified.project_path, "/docker/site");
+
+        // If the source also goes away while reconnecting the destination,
+        // preserve the first failure alongside the new source handshake error.
+        let source_socket = src.clone();
+        let destination_socket = healthy.clone();
+        let updates = Channel::new(move |body| {
+            use std::os::fd::AsRawFd;
+            let event = body.deserialize::<serde_json::Value>().unwrap();
+            if event["phase"] == "transfer" {
+                unsafe { libc::shutdown(destination_socket.as_raw_fd(), libc::SHUT_RDWR) };
+            } else if event["phase"] == "reconnect" {
+                unsafe { libc::shutdown(source_socket.as_raw_fd(), libc::SHUT_RDWR) };
+            }
+            Ok(())
+        });
+        let failed = transfer(
+            (&src, &from),
+            (&healthy, &to),
+            &config,
+            &lease,
+            &updates,
+            false,
+            || Ok(fixture_connection("new").0),
+            || Err("old · SSH handshake failed (fixture)".into()),
+        )
+        .err()
+        .expect("both connections were interrupted");
+        assert!(failed.starts_with("old · SSH handshake failed"), "{failed}");
+        assert!(failed.contains("Operation: db-folder-stage"), "{failed}");
+        assert!(failed.contains("Operation: db-folder-export"), "{failed}");
+        let (src, _) = fixture_connection("old");
+        let (healthy, _) = fixture_connection("new");
 
         // A reconnect must never accept a different source tree, even when
         // the project, release and configuration digest still match.
