@@ -23,6 +23,76 @@ func imageDigest(s string) bool {
 	return len(s) == 71 && strings.HasPrefix(s, "sha256:") && strings.Trim(s[7:], "0123456789abcdef") == ""
 }
 
+type imagePlatform struct {
+	OS           string `json:"os"`
+	Architecture string `json:"architecture"`
+	Variant      string `json:"variant,omitempty"`
+}
+
+type imageDescriptor struct {
+	MediaType string        `json:"mediaType"`
+	Digest    string        `json:"digest"`
+	Platform  imagePlatform `json:"platform"`
+}
+
+type serviceImageIdentity struct {
+	platform   imagePlatform
+	digest     string
+	byManifest bool
+}
+
+func (d Docker) runningImageIdentity(ctx context.Context, p model.Project, c Container) (serviceImageIdentity, error) {
+	unknown := model.Fail("IMAGE_IDENTITY_UNKNOWN")
+	if !imageDigest(c.Image) {
+		return serviceImageIdentity{}, unknown
+	}
+	// The containerd image store can use a multi-platform index as the image
+	// ID. The container identifies the platform manifest it actually ran.
+	if m := c.ImageManifestDescriptor; m != (imageDescriptor{}) {
+		if !imageDigest(m.Digest) || m.Platform.OS == "" || m.Platform.Architecture == "" {
+			return serviceImageIdentity{}, unknown
+		}
+		return serviceImageIdentity{platform: m.Platform, digest: m.Digest, byManifest: true}, nil
+	}
+	result, err := d.Runner.Run(ctx, d.Config.DockerBinary, projectDir(d.Config, p), []string{"image", "inspect", c.Image})
+	var images []struct {
+		imagePlatform
+		ID          string
+		Descriptor  imageDescriptor
+		RepoDigests []string
+	}
+	if err != nil || result.Truncated || json.Unmarshal(result.Output, &images) != nil || len(images) != 1 {
+		return serviceImageIdentity{}, unknown
+	}
+	img := images[0]
+	if img.ID != c.Image || img.OS == "" || img.Architecture == "" {
+		return serviceImageIdentity{}, unknown
+	}
+	identity := serviceImageIdentity{platform: img.imagePlatform, digest: c.Image}
+	if img.Descriptor.Digest == c.Image {
+		switch img.Descriptor.MediaType {
+		case "application/vnd.oci.image.manifest.v1+json", "application/vnd.docker.distribution.manifest.v2+json":
+			identity.byManifest = true
+		default:
+			return serviceImageIdentity{}, unknown
+		}
+	} else {
+		// Older APIs may omit descriptors. A known repository digest cannot
+		// be used as the config ID of a classic Docker image.
+		for _, ref := range img.RepoDigests {
+			if strings.HasSuffix(ref, "@"+c.Image) {
+				return serviceImageIdentity{}, unknown
+			}
+		}
+	}
+	return identity, nil
+}
+
+func runningSameImage(replica, first Container) bool {
+	return replica.State.Running && replica.Image == first.Image &&
+		replica.ImageManifestDescriptor == first.ImageManifestDescriptor
+}
+
 func (d Docker) serviceImages(p model.Project) (model.Release, map[string]string, error) {
 	r, ok := p.Current()
 	if !ok || !p.NativeCompose() {
@@ -81,26 +151,20 @@ func (d Docker) CheckServiceImages(ctx context.Context, p model.Project) ([]Imag
 		c := containers[0]
 		consistent := true
 		for _, replica := range containers {
-			consistent = consistent && replica.State.Running && replica.Image == c.Image
+			consistent = consistent && runningSameImage(replica, c)
 		}
 		if !consistent {
 			status.Error = "SERVICE_REPLICAS_CHANGED"
 			statuses = append(statuses, status)
 			continue
 		}
-		status.CurrentImage = c.Image
-		local, e := d.Runner.Run(ctx, d.Config.DockerBinary, projectDir(d.Config, p), []string{"image", "inspect", c.Image})
-		var platform []struct {
-			ID           string `json:"Id"`
-			OS           string `json:"Os"`
-			Architecture string
-			Variant      string
-		}
-		if e != nil || local.Truncated || json.Unmarshal(local.Output, &platform) != nil || len(platform) != 1 || platform[0].ID != c.Image || platform[0].OS == "" || platform[0].Architecture == "" {
+		current, e := d.runningImageIdentity(ctx, p, c)
+		if e != nil {
 			status.Error = "IMAGE_IDENTITY_UNKNOWN"
 			statuses = append(statuses, status)
 			continue
 		}
+		status.CurrentImage = current.digest
 		raw, found := manifests[refs[name]]
 		if !found {
 			result, e := d.Runner.Run(ctx, d.Config.DockerBinary, projectDir(d.Config, p), []string{"manifest", "inspect", "--verbose", refs[name]})
@@ -112,7 +176,7 @@ func (d Docker) CheckServiceImages(ctx context.Context, p model.Project) ([]Imag
 			raw = result.Output
 			manifests[refs[name]] = raw
 		}
-		latest, e := registryImageID(raw, platform[0].OS, platform[0].Architecture, platform[0].Variant)
+		latest, e := current.registryDigest(raw)
 		if e != nil {
 			status.Error = "REGISTRY_CHECK_FAILED"
 		} else {
@@ -122,7 +186,7 @@ func (d Docker) CheckServiceImages(ctx context.Context, p model.Project) ([]Imag
 			stable := inspectErr == nil && len(after) == len(containers)
 			if stable {
 				for i, replica := range after {
-					stable = stable && replica.ID == containers[i].ID && replica.Image == c.Image && replica.State.Running
+					stable = stable && replica.ID == containers[i].ID && runningSameImage(replica, c)
 				}
 			}
 			if !stable {
@@ -133,7 +197,7 @@ func (d Docker) CheckServiceImages(ctx context.Context, p model.Project) ([]Imag
 			}
 			status.LatestImage = latest
 			status.Status = "current"
-			if latest != c.Image {
+			if latest != current.digest {
 				status.Status = "available"
 			}
 		}
@@ -143,16 +207,10 @@ func (d Docker) CheckServiceImages(ctx context.Context, p model.Project) ([]Imag
 }
 
 // Docker's verbose output may be a single manifest or a multi-platform array.
-// Compare config digests (image IDs), never manifest-list digests with image IDs.
-func registryImageID(raw []byte, os, arch, variant string) (string, error) {
+// Select the same platform and the same kind of digest as the running image.
+func (current serviceImageIdentity) registryDigest(raw []byte) (string, error) {
 	type manifest struct {
-		Descriptor struct {
-			Platform struct {
-				OS           string `json:"os"`
-				Architecture string `json:"architecture"`
-				Variant      string `json:"variant"`
-			} `json:"platform"`
-		}
+		Descriptor       imageDescriptor
 		SchemaV2Manifest struct {
 			Config struct {
 				Digest string `json:"digest"`
@@ -174,18 +232,15 @@ func registryImageID(raw []byte, os, arch, variant string) (string, error) {
 	}
 	matches := []string{}
 	for _, m := range list {
-		p := m.Descriptor.Platform
-		// arm64's implicit v8 is equivalent to Docker image inspect's empty variant.
-		v := p.Variant
-		if arch == "arm64" && v == "v8" && variant == "" {
-			v = ""
-		}
-		if p.OS != os || p.Architecture != arch || v != variant {
+		if m.Descriptor.Platform.normalized() != current.platform.normalized() {
 			continue
 		}
 		id := m.SchemaV2Manifest.Config.Digest
 		if id == "" {
 			id = m.OCIManifest.Config.Digest
+		}
+		if current.byManifest {
+			id = m.Descriptor.Digest
 		}
 		if imageDigest(id) {
 			matches = append(matches, id)
@@ -195,6 +250,13 @@ func registryImageID(raw []byte, os, arch, variant string) (string, error) {
 		return "", model.Fail("REGISTRY_CHECK_FAILED")
 	}
 	return matches[0], nil
+}
+
+func (p imagePlatform) normalized() imagePlatform {
+	if p.Architecture == "arm64" && p.Variant == "v8" {
+		p.Variant = ""
+	}
+	return p
 }
 
 // Downloads only the selected service. No containers or routes are changed.

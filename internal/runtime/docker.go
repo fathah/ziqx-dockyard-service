@@ -26,10 +26,11 @@ type Docker struct {
 	Runner process.Runner
 }
 type Container struct {
-	ID     string `json:"Id"`
-	Name   string `json:"Name"`
-	Image  string `json:"Image"`
-	Config struct {
+	ID                      string          `json:"Id"`
+	Name                    string          `json:"Name"`
+	Image                   string          `json:"Image"`
+	ImageManifestDescriptor imageDescriptor `json:"ImageManifestDescriptor,omitzero"`
+	Config                  struct {
 		ExposedPorts map[string]json.RawMessage `json:"ExposedPorts"`
 		Image        string                     `json:"Image"`
 		Env          []string                   `json:"Env"`

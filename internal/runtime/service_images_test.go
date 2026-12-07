@@ -30,9 +30,53 @@ func TestRegistryImageIDMatchesPlatformConfigNotManifestDigest(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			raw, _ := json.Marshal(tt.value)
-			got, err := registryImageID(raw, tt.os, tt.arch, tt.variant)
+			current := serviceImageIdentity{platform: imagePlatform{OS: tt.os, Architecture: tt.arch, Variant: tt.variant}}
+			got, err := current.registryDigest(raw)
 			if got != tt.want || (err != nil) != (tt.want == "") {
 				t.Fatal(got, err)
+			}
+		})
+	}
+}
+
+func TestImageCheckUsesRunningPlatformManifestWithContainerd(t *testing.T) {
+	d, p, base := runtimeServiceFixture(t)
+	base.doc = strings.ReplaceAll(base.doc, "example/app:latest", "ghcr.io/example/app:latest")
+	rel, err := d.PrepareNative(context.Background(), p, "services: supplied", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Slots["blue"] = rel
+	indexID := "sha256:" + strings.Repeat("1", 64)
+	manifestID := "sha256:" + strings.Repeat("2", 64)
+	configID := "sha256:" + strings.Repeat("3", 64)
+	oldManifest := "sha256:" + strings.Repeat("4", 64)
+	arm := imagePlatform{OS: "linux", Architecture: "arm64", Variant: "v8"}
+	c := base.containers["web"]
+	c.Image = indexID
+	const manifestType = "application/vnd.oci.image.manifest.v1+json"
+	raw, err := json.Marshal([]any{
+		map[string]any{"Descriptor": imageDescriptor{MediaType: manifestType, Digest: manifestID, Platform: arm}, "OCIManifest": map[string]any{"config": map[string]string{"digest": configID}}},
+		map[string]any{"Descriptor": imageDescriptor{MediaType: manifestType, Digest: oldManifest, Platform: imagePlatform{OS: "linux", Architecture: "amd64"}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Runner = &imageCheckRunner{serviceRunner: base, manifest: raw}
+	for _, tt := range []struct{ name, digest, want string }{
+		{"identical platform manifest", manifestID, "current"},
+		{"old platform manifest", oldManifest, "available"},
+		{"unresolved running manifest", "", "unknown"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c.ImageManifestDescriptor = imageDescriptor{MediaType: manifestType, Digest: tt.digest, Platform: arm}
+			base.containers["web"] = c
+			statuses, err := d.CheckServiceImages(context.Background(), p)
+			if err != nil || len(statuses) != 1 || statuses[0].Status != tt.want || statuses[0].CurrentImage != tt.digest {
+				t.Fatal(statuses, err)
+			}
+			if tt.want != "unknown" && statuses[0].LatestImage != manifestID {
+				t.Fatal("expected a platform manifest digest", statuses)
 			}
 		})
 	}
@@ -71,9 +115,10 @@ func TestPreparedServiceImageNeverRepullsMutableTag(t *testing.T) {
 
 type imageCheckRunner struct {
 	*serviceRunner
-	manifest   []byte
-	fail       bool
-	onManifest func()
+	manifest     []byte
+	imageInspect []byte
+	fail         bool
+	onManifest   func()
 }
 
 func (r *imageCheckRunner) Run(ctx context.Context, binary, dir string, args []string) (process.Result, error) {
@@ -89,10 +134,44 @@ func (r *imageCheckRunner) Run(ctx context.Context, binary, dir string, args []s
 	}
 	if args[0] == "image" {
 		r.calls = append(r.calls, args)
+		if r.imageInspect != nil {
+			return process.Result{Output: r.imageInspect}, nil
+		}
 		b, _ := json.Marshal([]any{map[string]any{"Id": args[len(args)-1], "Os": "linux", "Architecture": "amd64"}})
 		return process.Result{Output: b}, nil
 	}
 	return r.serviceRunner.Run(ctx, binary, dir, args)
+}
+
+func TestImageIdentityWithoutContainerManifest(t *testing.T) {
+	d, p, base := runtimeServiceFixture(t)
+	c := base.containers["web"]
+	runner := &imageCheckRunner{serviceRunner: base}
+	d.Runner = runner
+	for _, tt := range []struct {
+		name, mediaType                 string
+		repoDigest, byManifest, unknown bool
+	}{
+		{name: "classic config ID"},
+		{name: "single manifest target", mediaType: "application/vnd.oci.image.manifest.v1+json", byManifest: true},
+		{name: "unresolved index", mediaType: "application/vnd.oci.image.index.v1+json", unknown: true},
+		{name: "older API with repository digest as image ID", repoDigest: true, unknown: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			img := map[string]any{"Id": c.Image, "Os": "linux", "Architecture": "amd64"}
+			if tt.mediaType != "" {
+				img["Descriptor"] = imageDescriptor{MediaType: tt.mediaType, Digest: c.Image}
+			}
+			if tt.repoDigest {
+				img["RepoDigests"] = []string{"ghcr.io/example/app@" + c.Image}
+			}
+			runner.imageInspect, _ = json.Marshal([]any{img})
+			got, err := d.runningImageIdentity(context.Background(), p, c)
+			if (err != nil) != tt.unknown || !tt.unknown && (got.digest != c.Image || got.byManifest != tt.byManifest) {
+				t.Fatal(got, err)
+			}
+		})
+	}
 }
 func TestImageCheckReadsRegistryWithoutPullingOrChangingContainers(t *testing.T) {
 	d, p, base := runtimeServiceFixture(t)
