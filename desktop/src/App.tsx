@@ -1,3 +1,4 @@
+import PrepareAppContainer from "./PrepareAppContainer";
 import Button from "./Button";
 import AppSettings from "./AppSettings";
 import { version as desktopVersion } from "../package.json";
@@ -5,7 +6,7 @@ import useRecentProjects from "./useRecentProjects";
 import DomainHTTPS from "./DomainHTTPS";
 import { domainTarget } from "./domainRoutes";
 import DatabaseBrowser from "./DatabaseBrowser";
-import ServerDetailsTabs from "./ServerDetailsTabs";
+import ServerDetailsTabs, { type ServerDetailsTab } from "./ServerDetailsTabs";
 import ServerManager from "./ServerManager";
 import ServerMigration from "./ServerMigration";
 import ServerDiagnostics from "./ServerDiagnostics";
@@ -140,16 +141,14 @@ const instanceLabel = (slot: string) =>
     inactive: "Standby instance",
   })[slot] ?? slot;
 const operationLabel = (action: string) =>
-  action === "blue-green" || action === "blue_green"
-    ? "Seamless updates"
-    : action === "service-update" || action === "service_update"
-      ? "Service update"
-      : action === "route-setup" || action === "route_setup"
-        ? "Configure route"
-        : action === "route_repair"
-          ? "Route repair"
-          : action.charAt(0).toUpperCase() +
-            action.slice(1).replaceAll("_", " ");
+  ({
+    blue_green: "Seamless updates",
+    service_update: "Service update",
+    route_setup: "Configure route",
+    route_repair: "Route repair",
+    migrate: "Enable local management",
+    project_adopt: "Enable local management",
+  })[action.replaceAll("-", "_")] ?? action.charAt(0).toUpperCase() + action.slice(1).replaceAll("_", " ");
 const activityVerb = (action: string) =>
   ({
     start: "Starting",
@@ -447,6 +446,7 @@ function App() {
   const [switching, setSwitching] = useState(false);
   const switchInProgress = useRef(false);
   const [page, setPage] = useState<Page>("projects");
+  const [initialServerTab, setInitialServerTab] = useState<ServerDetailsTab>("connection");
   const [shellRequest, setShellRequest] = useState<ShellRequest | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [inventory, setInventory] = useState<Inventory | null>(null);
@@ -492,6 +492,12 @@ function App() {
   // A workspace that was open stays rendered behind the lock overlay.
   const overlayLocked = locked && sessionReady && !!session.profile;
   const canUse = preview || session.unlocked || overlayLocked;
+  function openServerDetails(tab: ServerDetailsTab = "connection") {
+    setInitialServerTab(tab);
+    setSelected(null);
+    setError("");
+    setPage("security");
+  }
   const loseSession = useCallback(() => {
     epoch.current++;
     unlocked.current = false;
@@ -505,6 +511,7 @@ function App() {
     setModal(null);
     setSettingsOpen(false);
     setSelected(null);
+    setInitialServerTab("connection");
     setShellRequest(null);
     setLockedServers(null);
     setSavedServers([]);
@@ -976,11 +983,7 @@ function App() {
                 <Button
                   type="button"
                   className="server-summary"
-                  onClick={() => {
-                    setPage("security");
-                    setSelected(null);
-                    setError("");
-                  }}
+                  onClick={() => openServerDetails()}
                   aria-label="Open server details"
                 >
                   <span className="server-symbol">
@@ -1036,8 +1039,7 @@ function App() {
                   type="button"
                   onClick={() => {
                     setPreview(false);
-                    setSelected(null);
-                    setPage("security");
+                    openServerDetails();
                   }}
                 >
                   Connect your VPS <ArrowRight size={14} />
@@ -1110,6 +1112,7 @@ function App() {
               )}
               {page === "security" ? (
                 <Security
+                  initialTab={initialServerTab}
                   migration={
                     migrationServer && <ServerMigration key={activeServer} {...migrationServer} />
                   }
@@ -1188,10 +1191,7 @@ function App() {
                   action={simple}
                   execute={perform}
                   report={report}
-                  openServerDetails={() => {
-                    setSelected(null);
-                    setPage("security");
-                  }}
+                  openServerDetails={() => openServerDetails()}
                   openShell={
                     api.native && !preview && session.profile?.server_ip
                       ? (s) => {
@@ -1211,15 +1211,20 @@ function App() {
                 />
               ) : observedProject ? (
                 <ObservedProjectDetail
+                  key={activeServer + ":" + observedProject.id}
+                  serverAccount={activeServer || undefined}
                   project={observedProject}
+                  serverName={session.profile?.name || session.profile?.server_id || "this server"}
                   inventory={shownInventory}
                   preview={preview}
                   perform={perform}
                   back={() => setSelected(null)}
-                  openServerDetails={() => {
-                    setSelected(null);
-                    setPage("security");
-                  }}
+                  openServerDetails={() => openServerDetails()}
+                  browseDatabases={
+                    api.native && !preview && session.unlocked && activeServer && session.profile?.server_ip
+                      ? () => openServerDetails("databases")
+                      : undefined
+                  }
                 />
               ) : page === "projects" ? (
                 <Projects
@@ -1544,7 +1549,7 @@ function Projects({
             Projects{" "}
             <Help label="project management">
               Dockyard deployments and existing Compose stacks from /docker
-              appear here. Existing stacks are read-only until migrated.
+              appear here. Choose Manage on this server to enable controls for an existing stack.
             </Help>
           </h1>
         </div>
@@ -2875,20 +2880,26 @@ function Domains({
 }
 function ObservedProjectDetail({
   project,
+  serverName,
+  serverAccount,
   inventory,
   preview,
   perform,
   back,
   openServerDetails,
+  browseDatabases,
 }: {
   project: Inventory["projects"][number];
+  serverName: string;
+  serverAccount?: string;
   inventory: Inventory | null;
   preview: boolean;
   perform: (mutation: unknown) => Promise<void>;
   back: () => void;
   openServerDetails: () => void;
+  browseDatabases?: () => void;
 }) {
-  const [migrationOpen, setMigrationOpen] = useState(false);
+  const [reviewOpen, setReviewOpen] = useState(false);
   const sites = (inventory?.sites ?? []).filter((site) =>
     site.project_ids.includes(project.id),
   );
@@ -2911,17 +2922,19 @@ function ObservedProjectDetail({
         </div>
         <div className="heading-actions">
           <Tag>Existing Compose · read-only</Tag>
+          {browseDatabases && (
+            <Button type="button" className="button" onClick={browseDatabases}>
+              <Database size={15} /> Browse databases
+            </Button>
+          )}
           <Button
             type="button"
             className="button primary"
-            onClick={() => setMigrationOpen(true)}
+            onClick={() => setReviewOpen(true)}
           >
-            Migrate Now <ArrowRight size={16} />
+            Manage on this server <ArrowRight size={16} />
           </Button>
         </div>
-      </div>
-      <div className="alert pending">
-        Imported from VPS · read-only until migrated.
       </div>
       <div className="detail-meta">
         <Tag tone={project.present ? "green" : "red"}>
@@ -2932,7 +2945,7 @@ function ObservedProjectDetail({
       </div>
       <section className="panel">
         <div className="section-heading">
-          <h2>Compose services</h2>
+          <h2>Services in the Compose file</h2>
           <span className="count">{project.services.length}</span>
         </div>
         <p className="muted">
@@ -2978,16 +2991,16 @@ function ObservedProjectDetail({
           Some metadata could not be read: {project.warnings.join(", ")}.
         </div>
       )}
-      {migrationOpen && (
-        <MigrationReview
+      {reviewOpen && (
+        <LocalManagementReview
           project={project}
+          serverName={serverName}
+          serverAccount={serverAccount}
           preview={preview}
           perform={perform}
-          close={() => setMigrationOpen(false)}
-          openServerDetails={() => {
-            setMigrationOpen(false);
-            openServerDetails();
-          }}
+          close={() => setReviewOpen(false)}
+          openServerDetails={openServerDetails}
+          browseDatabases={browseDatabases}
         />
       )}
     </>
@@ -2995,7 +3008,7 @@ function ObservedProjectDetail({
 }
 const migrationLabels: Record<string, string> = {
   INVENTORY_FRESH: "Refresh VPS inventory and resolve scan warnings.",
-  SOURCE_PRESENT: "Restore the project folder before migrating.",
+  SOURCE_PRESENT: "Restore the project folder before enabling management.",
   SOURCE_METADATA_COMPLETE: "Resolve Compose metadata warnings.",
   SINGLE_COMPOSE_FILE:
     "Multiple Compose files or overrides need a reviewed merge.",
@@ -3015,9 +3028,9 @@ const migrationLabels: Record<string, string> = {
     "Convert unsupported Compose settings to Dockyard's secure subset.",
   STATELESS_STACK: "Persistent volumes need a separate data migration plan.",
 };
-function migrationCheckError(error: string) {
+function localManagementCheckError(error: string) {
   if (error.includes("HTTP_404: NOT_FOUND")) {
-    return "The Dockyard service running on this VPS does not have the migration-check endpoint. Update the VPS service to enable this check. No project files or containers were changed.";
+    return "Update the Dockyard service on this VPS to check existing projects for local management.";
   }
   if (error.includes("HTTP_404: PROJECT_NOT_FOUND")) {
     return "This project is no longer in the VPS inventory. Refresh the inventory and try again.";
@@ -3025,19 +3038,25 @@ function migrationCheckError(error: string) {
   if (error.includes("SESSION_LOCKED")) {
     return "Your session locked. Unlock with Touch ID, then try again.";
   }
-  return "The migration check could not reach or read the VPS service. Try again after checking the connection.";
+  return "Dockyard could not check the local stack. Check the server connection and try again.";
 }
-function MigrationReview({
+function LocalManagementReview({
   project,
+  serverName,
+  serverAccount,
   preview,
   close,
   openServerDetails,
+  browseDatabases,
   perform,
 }: {
   project: Inventory["projects"][number];
+  serverName: string;
+  serverAccount?: string;
   preview: boolean;
   close: () => void;
   openServerDetails: () => void;
+  browseDatabases?: () => void;
   perform: (mutation: unknown) => Promise<void>;
 }) {
   const [assessment, setAssessment] = useState<MigrationAssessment | null>(
@@ -3045,6 +3064,7 @@ function MigrationReview({
   );
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [preparedService, setPreparedService] = useState("");
   const [revision, setRevision] = useState(0);
   useEffect(() => {
     if (preview) return;
@@ -3071,15 +3091,15 @@ function MigrationReview({
     PROJECT_EXISTS:
       "This project is already managed. Close this dialog and refresh Projects.",
     RECOVERY_REQUIRED:
-      "A previous server operation needs recovery. Review its details in Deployments before migrating.",
+      "A previous server operation needs recovery. Review its details in Deployments before enabling management.",
     MIGRATION_UNAVAILABLE:
       "Update the VPS service from Server details to enable adoption.",
     MIGRATION_CONTAINERS_NOT_FOUND:
-      "No Compose containers were found for this folder. Start the existing stack, then check again.",
+      "Docker could not confirm any containers for this project folder. Local management requires an existing Compose stack.",
     MIGRATION_COMPOSE_IDENTITY_UNKNOWN:
       "The containers do not identify one Compose project and folder. Review their Compose labels before adoption.",
     MIGRATION_SERVICE_MISMATCH:
-      "The Compose file and existing services differ. Reconcile the original stack, then check again.",
+      "Docker’s containers and the services in this Compose file differ. Review the missing services to enable management.",
     MIGRATION_SOURCE_UNSAFE:
       "A Compose file is linked, outside the project folder, or too large. Use regular files inside the project folder.",
     MIGRATION_SOURCE_UNREADABLE:
@@ -3094,18 +3114,21 @@ function MigrationReview({
   const blocked =
     assessment?.checks.filter((c) => c.status === "blocked") ?? [];
   const oldServer = !!assessment && assessment.strategy !== "adopt_in_place";
+  const containerCheckBlocked = blocked.some(
+    ({ code }) => code === "MIGRATION_CONTAINERS_NOT_FOUND" || code === "MIGRATION_SERVICE_MISMATCH",
+  );
   return (
     <div className="modal-backdrop">
       <section
         className="modal wide migration-modal operation-modal"
         role="dialog"
         aria-modal="true"
-        aria-label={`Migrate ${project.name}`}
+        aria-labelledby="local-management-title"
       >
         <div className="modal-heading">
           <div>
-            <span className="eyebrow">Existing project</span>
-            <h2>Manage {project.name} with Dockyard</h2>
+            <span className="eyebrow">Local project management</span>
+            <h2 id="local-management-title">Manage {project.name} on {serverName}</h2>
           </div>
           <Button
             type="button"
@@ -3119,9 +3142,8 @@ function MigrationReview({
         </div>
         <div className="wizard-body">
           <p>
-            Keep the current containers, volumes, ports and Caddy routes.
-            Dockyard will save a configuration snapshot and manage this Compose
-            project in place.
+            This check determines whether Dockyard can deploy and control the
+            existing Compose project on {serverName}.
           </p>
           {preview && (
             <div className="alert pending">
@@ -3131,12 +3153,12 @@ function MigrationReview({
           {error && (
             <div className="alert error" role="alert">
               {error.includes("MIGRATION_SOURCE_CHANGED")
-                ? "The stack changed since this review. Check again before migrating."
+                ? "The stack changed since this review. Check the containers again before enabling management."
                 : error.includes("SCOPE_REQUIRED") ||
                     error.includes("COMPOSE_ACCESS_REQUIRED")
                   ? "Enable Compose management in Server details, then try again."
                   : (messages[error.split(": ").at(-1) ?? ""] ??
-                    migrationCheckError(error))}
+                    localManagementCheckError(error))}
             </div>
           )}
           {!preview && !error && !assessment && (
@@ -3144,34 +3166,56 @@ function MigrationReview({
           )}
           {oldServer && (
             <div className="alert pending">
-              Update the VPS service to version 0.4.0 or later to migrate
-              existing projects.
+              Update the VPS service to version 0.4.0 or later to enable local project management.
             </div>
           )}
+          {preparedService && <p className="migration-success" role="status"><strong>{preparedService}</strong> was created and verified stopped on {serverName}.</p>}
           {!oldServer && assessment && (
             <>
               {assessment.execution_available ? (
                 <div className="migration-result">
                   <strong>
-                    Ready to migrate · {assessment.service_count} services
+                    Ready to manage · {assessment.service_count} services
                   </strong>
                   <Check size={20} />
                 </div>
               ) : (
                 blocked.map((check) => (
                   <div className="alert pending" key={check.code}>
-                    {messages[check.code] ??
-                      migrationLabels[check.code] ??
-                      "The stack could not be verified. Check the server connection and try again."}
+                    <span>
+                      {messages[check.code] ??
+                        migrationLabels[check.code] ??
+                        "The stack could not be verified. Check the server connection and try again."}
+                    </span>
                   </div>
                 ))
               )}
-              <p>
-                After migration: deploy Compose, start, stop, restart and view
-                logs. Existing Caddy routes stay in their current file.
-                Redeploys use a single instance and may briefly interrupt
-                service.
-              </p>
+              {serverAccount && !preview && blocked.some((c) => c.code === "MIGRATION_SERVICE_MISMATCH") && (
+                <PrepareAppContainer account={serverAccount} server={serverName} project={project.id} busy={busy} setBusy={setBusy}
+                  prepared={(name) => { setPreparedService(name); setRevision((n) => n + 1); }} />
+              )}
+              {containerCheckBlocked && (
+                <details>
+                  <summary>Check the database copy</summary>
+                  <p>
+                    Destination setup starts only PostgreSQL. The app container
+                    can still be pending after a successful restore. To check
+                    the restore, open <strong>{project.name} → Migrate → Database</strong> on the source server.
+                  </p>
+                  {browseDatabases && (
+                    <Button type="button" className="button small" onClick={browseDatabases}>
+                      <Database size={14} /> Browse databases on {serverName}
+                    </Button>
+                  )}
+                </details>
+              )}
+              {assessment.execution_available && (
+                <p>
+                  Enabling management saves the current configuration and gives
+                  you deployment controls and logs. Future redeployments use a
+                  single instance and may briefly interrupt service.
+                </p>
+              )}
             </>
           )}
         </div>
@@ -3209,7 +3253,7 @@ function MigrationReview({
               }}
             >
               <Fingerprint size={18} />
-              {busy ? "Migrating…" : "Migrate with Touch ID"}
+              {busy ? "Enabling management…" : "Enable management with Touch ID"}
             </Button>
           ) : null}
           {(oldServer ||
@@ -3232,7 +3276,7 @@ function MigrationReview({
               disabled={busy}
               onClick={() => setRevision((n) => n + 1)}
             >
-              Check again <RefreshCw size={15} />
+              Recheck project <RefreshCw size={15} />
             </Button>
           )}
         </div>
@@ -3273,9 +3317,8 @@ function InventoryView({
             VPS inventory{" "}
             <Help label="VPS inventory">
               Existing /docker projects and Caddy sites are synced as production
-              inventory. Import preserves their files and containers. Migration
-              is required before Dockyard can deploy or control them. Secrets
-              are excluded.
+              inventory. Open an existing project and choose Manage on this
+              server to enable deployment controls.
             </Help>
           </h1>
         </div>
@@ -3469,6 +3512,7 @@ function AuditView({
   );
 }
 function Security({
+  initialTab,
   profile: p,
   migration,
   unlocked,
@@ -3486,6 +3530,7 @@ function Security({
   openOperations,
   openDomains,
 }: {
+  initialTab: ServerDetailsTab;
   profile: Profile | null;
   migration: ReactNode;
   unlocked: boolean;
@@ -3523,6 +3568,7 @@ function Security({
         </Tag>
       </div>
       <ServerDetailsTabs
+        initialTab={initialTab}
         key={
           p
             ? `${p.server_id}:${p.key_id}:${p.server_certificate_sha256}`

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-migration-prepare-app"
+description = "Enables the migration_prepare_app command without any pre-configured scope."
+commands.allow = ["migration_prepare_app"]
+
+[[permission]]
+identifier = "deny-migration-prepare-app"
+description = "Denies the migration_prepare_app command without any pre-configured scope."
+commands.deny = ["migration_prepare_app"]

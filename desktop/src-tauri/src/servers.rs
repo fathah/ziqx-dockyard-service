@@ -9,7 +9,7 @@ use tauri::State;
 use zeroize::Zeroizing;
 
 pub const PRIMARY: &str = "primary";
-const SERVICE: &str = "com.ziqx.dockyard.saved-servers.v1";
+use crate::credential_cache::SERVERS_SERVICE as SERVICE;
 const DIRECTORY: &str = "directory";
 const LEGACY_DESTINATION: &str = "com.ziqx.dockyard.migration-destination.v1";
 
@@ -39,7 +39,7 @@ pub struct Entry {
     setup_id: Option<String>,
 }
 
-fn valid_pin(pin: &str) -> bool {
+pub(super) fn valid_pin(pin: &str) -> bool {
     pin.len() == 64
         && pin
             .bytes()
@@ -190,8 +190,7 @@ pub fn active() -> Result<String, String> {
 }
 
 pub fn enrolled() -> Result<bool, String> {
-    let directory = Directory::load()?;
-    Ok(!directory.additional.is_empty() || native::enrollment_exists()?)
+    crate::mac_keychain::enrolled()
 }
 
 fn load_optional(id: &str) -> Result<Option<Saved>, String> {
@@ -286,11 +285,12 @@ pub async fn server_list(c: State<'_, Control>, reveal_locked: bool) -> Result<V
         return Err("SESSION_LOCKED".into());
     }
     let entries = native_task(&c, move || {
+        if source.is_none() {
+            native::authenticate_reason("Show your saved Dockyard servers")?;
+        }
         let mut directory = Directory::load()?;
         if let Some(source) = source {
             directory.import_destination(&source)?;
-        } else {
-            native::authenticate_reason("Show your saved Dockyard servers")?;
         }
         directory.entries()
     })

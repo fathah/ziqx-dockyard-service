@@ -221,9 +221,10 @@ type setupModel struct {
 	Volumes, Networks map[string]composeResource
 }
 
-func (h Host) resolveSetup(ctx context.Context, f setupFiles, dir string) (setupModel, error) {
+func (h Host) resolveSetup(ctx context.Context, f setupFiles, dir string, profileArgs ...string) (setupModel, error) {
 	var model setupModel
-	cmd := h.docker(ctx, append(f.args(dir), "--profile", "*", "config", "--format", "json")...)
+	args := append(f.args(dir), profileArgs...)
+	cmd := h.docker(ctx, append(args, "config", "--format", "json")...)
 	var diagnostic bytes.Buffer
 	cmd.Stderr = &process.Capped{W: &diagnostic, Limit: 8 << 10}
 	data, err := output(cmd, "", 4<<20)
@@ -401,7 +402,7 @@ func (h Host) SetupPlan(ctx context.Context, s Selection, archive, app, digest s
 	if err = f.writeFiles(dir); err != nil {
 		return SetupPlan{}, err
 	}
-	m, err := h.resolveSetup(ctx, f, dir)
+	m, err := h.resolveSetup(ctx, f, dir, "--profile", "*")
 	if err != nil {
 		return SetupPlan{}, err
 	}
@@ -486,7 +487,7 @@ func (h Host) SetupDatabase(ctx context.Context, s Selection, archive, app, dige
 	if err = f.writeFiles(tmp); err != nil {
 		return zero, err
 	}
-	m, err := h.resolveSetup(ctx, f, tmp)
+	m, err := h.resolveSetup(ctx, f, tmp, "--profile", "*")
 	if err != nil {
 		return zero, err
 	}
@@ -534,7 +535,7 @@ func (h Host) SetupDatabase(ctx context.Context, s Selection, archive, app, dige
 	if err = f.writeFiles(f.dir); err != nil {
 		return zero, err
 	}
-	actual, err := h.resolveSetup(ctx, f, f.dir)
+	actual, err := h.resolveSetup(ctx, f, f.dir, "--profile", "*")
 	if err != nil {
 		return zero, err
 	}

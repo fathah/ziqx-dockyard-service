@@ -104,3 +104,41 @@ test("the project Migrate tab pins the project and lists only other ready server
     await vite.close();
   }
 });
+
+test("the destination database shortcut opens the browser without mounting Migration", async () => {
+  const vite = await createServer({
+    server: { middlewareMode: true, hmr: false, ws: false },
+    appType: "custom",
+  });
+  try {
+    const { default: Tabs } = await vite.ssrLoadModule("/src/ServerDetailsTabs.tsx");
+    const panels = { databases: "Destination database browser", migration: "Cross-server migration workspace" };
+    const normal = renderToStaticMarkup(React.createElement(Tabs, panels));
+    assert.match(normal, /id="[^"]*-connection-tab"[^>]*aria-selected="true"/);
+    assert.doesNotMatch(normal, /Destination database browser|Cross-server migration workspace/);
+
+    const shortcut = renderToStaticMarkup(React.createElement(Tabs, { ...panels, initialTab: "databases" }));
+    assert.match(shortcut, /id="[^"]*-databases-tab"[^>]*aria-selected="true"/);
+    assert.match(shortcut, /Destination database browser/);
+    assert.doesNotMatch(shortcut, /Cross-server migration workspace/);
+  } finally {
+    await vite.close();
+  }
+});
+
+test("the destination app requires a review before container preparation", async () => {
+  const vite = await createServer({
+    server: { middlewareMode: true, hmr: false, ws: false },
+    appType: "custom",
+  });
+  try {
+    const { default: Prepare } = await vite.ssrLoadModule("/src/PrepareAppContainer.tsx");
+    const props = { account: "destination", server: "Ziqx Server", project: "existing-shop", busy: false, setBusy() {}, prepared() {} };
+    const html = renderToStaticMarkup(React.createElement(Prepare, props));
+    assert.match(html, /Prepare the app on Ziqx Server/);
+    assert.match(html, /Review missing app container/);
+    assert.doesNotMatch(html, /Prepare web stopped|Start app|Switch traffic/);
+  } finally {
+    await vite.close();
+  }
+});

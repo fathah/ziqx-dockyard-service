@@ -16,7 +16,8 @@ import (
 
 func (q preparation) databaseOperation(c config.Config, in io.Reader, out io.Writer) error {
 	s := pgcopy.Selection{Source: q.Source, Destination: q.Destination, Project: q.Project}
-	if !strings.HasPrefix(q.operation, "browse-") && !s.Valid() {
+	localApp := q.operation == "app-plan" || q.operation == "app-prepare"
+	if !strings.HasPrefix(q.operation, "browse-") && !localApp && !s.Valid() {
 		return model.Fail("MIGRATION_IDENTITY")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM)
@@ -51,6 +52,13 @@ func (q preparation) databaseOperation(c config.Config, in io.Reader, out io.Wri
 		}
 	}
 	switch q.operation {
+	case "app-plan":
+		result, err = host.PrepareApp(ctx, q.Project, "")
+	case "app-prepare":
+		if len(q.approval) != 64 || strings.Trim(q.approval, "0123456789abcdef") != "" {
+			return model.Fail("MIGRATION_REQUEST_INVALID")
+		}
+		result, err = host.PrepareApp(ctx, q.Project, q.approval)
 	case "browse-instances":
 		result, err = host.Instances(ctx)
 	case "browse-catalog":

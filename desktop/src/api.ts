@@ -125,6 +125,13 @@ export type BrowserPage = {
 };
 type BrowserViews = { instances: DatabaseEndpoint[]; catalog: DatabaseCatalog; tables: BrowserTable[]; rows: BrowserPage; cell: { column: BrowserColumn; value: string | null; more: boolean } };
 export const browserHelper = (serverAccount: string, install = false) => invoke<MigratorStatus>("database_browser_helper", { serverAccount, install });
+export type AppPreparation = {
+  folder: string; present: string[]; missing: string[];
+  options: { service: string; image: string; token: string }[];
+  prepared: string;
+};
+export const prepareAppContainer = (serverAccount: string, project: string, approval: string | null = null) =>
+  invoke<AppPreparation>("migration_prepare_app", { serverAccount, project, approval });
 export const browseDatabase = <V extends keyof BrowserViews>(serverAccount: string, view: V, endpoint = "", token = "", relation = 0, offset = 0, columnOffset = 0, rowVersion = "") =>
   invoke<BrowserViews[V]>("database_browse", { serverAccount, view, endpoint, token, relation, offset, columnOffset, rowVersion });
 

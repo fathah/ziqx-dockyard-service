@@ -31,57 +31,24 @@ pub fn with_prompt<T>(task: impl FnOnce() -> T) -> T {
 }
 
 use zeroize::Zeroizing;
-const SERVICE: &str = "com.ziqx.dockyard.enrollment.v1";
+use crate::credential_cache::{CredentialCache, PRIMARY_SERVICE as SERVICE};
+use crate::mac_keychain::MacKeychain;
 const ACCOUNT: &str = "primary";
-
-static CREDENTIALS: std::sync::OnceLock<
-    std::sync::Mutex<crate::credential_cache::CredentialCache>,
-> = std::sync::OnceLock::new();
-fn cache() -> &'static std::sync::Mutex<crate::credential_cache::CredentialCache> {
+static CREDENTIALS: std::sync::OnceLock<std::sync::Mutex<CredentialCache>> = std::sync::OnceLock::new();
+fn cache() -> &'static std::sync::Mutex<CredentialCache> {
     CREDENTIALS.get_or_init(Default::default)
 }
-fn options(service: &str, account: &str) -> security_framework::passwords::PasswordOptions {
-    let mut options =
-        security_framework::passwords::PasswordOptions::new_generic_password(service, account);
-    options.set_access_synchronized(Some(false));
-    options
+fn credentials() -> Result<std::sync::MutexGuard<'static, CredentialCache>, String> {
+    cache().lock().map_err(|_| "Credential cache unavailable".into())
 }
 pub fn credential_load(service: &str, account: &str) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
-    cache()
-        .lock()
-        .map_err(|_| "Credential cache unavailable")?
-        .read(service, account, || {
-            with_prompt(|| {
-                match security_framework::passwords::generic_password(options(service, account)) {
-                    Ok(bytes) => Ok(Some(Zeroizing::new(bytes))),
-                    Err(e) if e.code() == -25300 => Ok(None),
-                    Err(_) => {
-                        Err("Keychain access was denied. Unlock Dockyard again to retry".into())
-                    }
-                }
-            })
-        })
+    credentials()?.read(&MacKeychain, service, account)
 }
 pub fn credential_save(service: &str, account: &str, data: &[u8]) -> Result<(), String> {
-    let mut values = cache().lock().map_err(|_| "Credential cache unavailable")?;
-    with_prompt(|| {
-        security_framework::passwords::set_generic_password_options(data, options(service, account))
-    })
-    .map_err(|_| "macOS Keychain could not save the credential")?;
-    values.set(service, account, Some(Zeroizing::new(data.to_vec())));
-    Ok(())
+    credentials()?.change(&MacKeychain, service, account, Some(data))
 }
 pub fn credential_delete(service: &str, account: &str) -> Result<(), String> {
-    let mut values = cache().lock().map_err(|_| "Credential cache unavailable")?;
-    match with_prompt(|| {
-        security_framework::passwords::delete_generic_password_options(options(service, account))
-    }) {
-        Ok(()) => (),
-        Err(e) if e.code() == -25300 => (),
-        Err(_) => return Err("Keychain could not remove the credential".into()),
-    }
-    values.set(service, account, None);
-    Ok(())
+    credentials()?.change(&MacKeychain, service, account, None)
 }
 pub fn clear_credential_cache() {
     clear_authentication();
@@ -89,17 +56,8 @@ pub fn clear_credential_cache() {
     // Process exit releases all remaining memory if a read is still in flight.
     if let Ok(mut values) = cache().try_lock() { values.clear(); }
 }
-// Check only metadata before Touch ID; never retrieve secret bytes on the lock screen.
 pub fn credential_exists(service: &str, account: &str) -> Result<bool, String> {
-    use security_framework::item::{ItemClass, ItemSearchOptions};
-    match ItemSearchOptions::new().class(ItemClass::generic_password()).service(service).account(account).load_attributes(true).load_data(false).search() {
-        Ok(items) => Ok(!items.is_empty()),
-        Err(e) if e.code() == -25300 => Ok(false),
-        Err(_) => Err("macOS Keychain could not check the saved credential.".into()),
-    }
-}
-pub fn enrollment_exists() -> Result<bool, String> {
-    credential_exists(SERVICE, ACCOUNT).map_err(|_| "Cannot check saved enrollment".into())
+    credentials()?.exists(&MacKeychain, service, account)
 }
 pub fn load_optional() -> Result<Option<Zeroizing<Vec<u8>>>, String> {
     credential_load(SERVICE, ACCOUNT)
@@ -279,19 +237,29 @@ fn secure_prompt(
 // Separate from enrollment: scoped to the pinned endpoint, never synchronized to iCloud.
 const ROOT_SERVICE: &str = "com.ziqx.dockyard.root-ssh.v1";
 pub fn terminal_load(account: &str) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
-    credential_load(ROOT_SERVICE, account)
+    let mut values = credentials()?;
+    if let Some(value) = values.root_override(account) { return Ok(value); }
+    values.read(&MacKeychain, ROOT_SERVICE, account)
 }
 pub fn terminal_save(account: &str, password: &[u8]) -> Result<(), String> {
-    credential_save(ROOT_SERVICE, account, password)
+    let mut values = credentials()?;
+    values.change(&MacKeychain, ROOT_SERVICE, account, Some(password))?;
+    values.clear_root_override(account);
+    Ok(())
 }
 pub fn terminal_remember_for_run(account: &str, password: &[u8]) -> Result<(), String> {
-    cache().lock().map_err(|_| "Credential cache unavailable")?.set(ROOT_SERVICE, account, Some(Zeroizing::new(password.to_vec())));
+    credentials()?.remember_root(account, Some(Zeroizing::new(password.to_vec())));
     Ok(())
 }
 pub fn terminal_invalidate(account: &str) {
-    if let Ok(mut values) = cache().lock() { values.set(ROOT_SERVICE, account, None); }
+    if let Ok(mut values) = cache().lock() { values.remember_root(account, None); }
 }
-pub fn terminal_delete(account: &str) -> Result<(), String> { credential_delete(ROOT_SERVICE, account) }
+pub fn terminal_delete(account: &str) -> Result<(), String> {
+    let mut values = credentials()?;
+    values.change(&MacKeychain, ROOT_SERVICE, account, None)?;
+    values.clear_root_override(account);
+    Ok(())
+}
 // Serialize the credential lookup through authentication so simultaneous
 // connections to a newly enrolled server cannot open duplicate prompts.
 static ROOT_LOGIN_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());

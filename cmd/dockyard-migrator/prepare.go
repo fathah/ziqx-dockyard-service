@@ -76,7 +76,7 @@ func (q preparation) run(path string, in io.Reader, out io.Writer) (err error) {
 		return model.Fail("MIGRATION_ACCESS_REQUIRED")
 	}
 	enc := json.NewEncoder(out)
-	if strings.HasPrefix(q.operation, "db-") || strings.HasPrefix(q.operation, "browse-") {
+	if strings.HasPrefix(q.operation, "db-") || strings.HasPrefix(q.operation, "browse-") || strings.HasPrefix(q.operation, "app-") {
 		return q.databaseOperation(c, in, out)
 	}
 	if q.operation != "ready" && !q.Valid() {

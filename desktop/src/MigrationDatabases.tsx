@@ -770,6 +770,7 @@ export default function MigrationDatabases({
           >
             Sync newer writes
           </Button>
+          <p>Keep the app on {destination} stopped while syncing. For the final sync, pause writes on {source}, including background jobs.</p>
           <details>
             <summary>Verification details</summary>
             <p>

@@ -19,11 +19,14 @@ const tabs = [
   { id: "databases", label: "Databases", icon: Database },
   { id: "migration", label: "Migration", icon: ArrowRightLeft },
 ] as const;
-type Tab = (typeof tabs)[number]["id"];
+export type ServerDetailsTab = (typeof tabs)[number]["id"];
 
-export default function ServerDetailsTabs(content: Record<Tab, ReactNode>) {
+export default function ServerDetailsTabs({
+  initialTab = "connection",
+  ...content
+}: Record<ServerDetailsTab, ReactNode> & { initialTab?: ServerDetailsTab }) {
   const id = useId();
-  const [selected, setSelected] = useState<Tab>("connection");
+  const [selected, setSelected] = useState(initialTab);
   const buttons = useRef<(HTMLButtonElement | null)[]>([]);
   return (
     <div className="server-details-tabs">

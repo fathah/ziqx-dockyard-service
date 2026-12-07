@@ -211,6 +211,41 @@ func verifyDirectory(path string, s Selection, digest string) (Receipt, error) {
 
 func (b *Bundle) Receipt() Receipt { return b.Manifest.receipt() }
 
+// StagedProjects reads manifest metadata only. ActiveFiles verifies the selected
+// bundle before any of its contents can be used. Only valid receipts are
+// candidates for the destination folder's separate ownership check.
+func StagedProjects(stateDir, server, folder string) ([]Receipt, error) {
+	dir := filepath.Join(stateDir, stageName)
+	if err := privateDir(dir); err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var matches []Receipt
+	for _, entry := range entries {
+		if !digestPattern.MatchString(entry.Name()) {
+			continue
+		}
+		path := filepath.Join(dir, entry.Name())
+		if err := privateDir(path); err != nil {
+			continue
+		}
+		root, err := os.OpenRoot(path)
+		if err != nil {
+			continue
+		}
+		raw, err := readFile(root, "manifest.json", 128<<10)
+		root.Close()
+		var m Manifest
+		if err == nil && secure.Decode(raw, &m) == nil && m.Destination == server && m.Folder == folder && m.validate(m.Selection, entry.Name()) == nil {
+			matches = append(matches, m.receipt())
+		}
+	}
+	return matches, nil
+}
+
 // ActiveFiles returns only the verified release and its project-local dependencies.
 // Drafts and working-tree edits must never be used to start a destination service.
 func ActiveFiles(stateDir, server string, s Selection, digest string) (Manifest, map[string][]byte, error) {

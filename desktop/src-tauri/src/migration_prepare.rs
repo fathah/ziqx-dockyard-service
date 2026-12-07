@@ -177,6 +177,14 @@ fn error_message(code: &str) -> &'static str {
         "MIGRATION_DB_SETUP_NETWORK" => "Automatic setup requires a private project-owned Docker network. Review the project’s Compose networks.",
         "MIGRATION_DB_SETUP_PORT" => "The Compose file publishes PostgreSQL outside loopback. Limit its host port to loopback or prepare the service on the destination.",
         "MIGRATION_DB_SETUP_BUSY" => "Another database setup is running. Check the destination again when it finishes.",
+        "MIGRATION_DB_APP_FOLDER" => "This folder could not be matched to a verified Dockyard destination setup. Check App files on the source project.",
+        "MIGRATION_DB_APP_INVENTORY" => "Dockyard could not match the existing containers and the database volume to this project’s destination setup.",
+        "MIGRATION_DB_APP_CHANGED" => "The project changed since review. Check the destination again.",
+        "MIGRATION_DB_APP_IMAGE" => "Docker could not pull or inspect the reviewed app image. Check the image name and registry access on this server.",
+        "MIGRATION_DB_APP_VOLUME" => "The app image declares a data volume. Review its storage before creating the container.",
+        "MIGRATION_DB_APP_CREATE_PLAN" => "Docker Compose could not preview a change limited to this app container. Check the destination networks, storage, and Compose plugin before retrying.",
+        "MIGRATION_DB_APP_CREATE" => "Docker could not create the reviewed container. Check the project again before retrying.",
+        "MIGRATION_DB_APP_VERIFY" => "Dockyard could not confirm the new container is stopped and the existing containers match the review. Recheck the project.",
         "MIGRATION_DB_SETUP_START" => "Docker could not start the reviewed PostgreSQL service. Check image access, available disk space and port conflicts on the destination, then retry setup.",
         "MIGRATION_DB_SETUP_WAIT" | "MIGRATION_DB_SETUP_TARGET" => "PostgreSQL started but has not passed the restore checks. Choose Check destination again for its status. Your snapshot is saved.",
         "MIGRATION_DB_SPACE" => "The destination has insufficient free space for this database operation.",
@@ -196,6 +204,8 @@ fn error_message(code: &str) -> &'static str {
 
 #[path = "migration_cutover.rs"]
 pub mod cutover;
+#[path = "migration_app.rs"]
+pub mod app_container;
 #[path = "migration_databases.rs"]
 pub mod databases;
 #[path = "migration_stream.rs"]

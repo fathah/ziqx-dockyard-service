@@ -19,6 +19,7 @@
     "allow-migration-preflight",
     "allow-migration-helper",
     "allow-migration-prepare",
+    "allow-migration-prepare-app",
     "allow-migration-volume-plan",
     "allow-migration-volume-copy",
     "allow-migration-database-inspect",

@@ -117,6 +117,7 @@ def main(args):
                   "browse-tables": ["-endpoint", "-digest"],
                   "browse-rows": ["-endpoint", "-digest", "-relation", "-offset", "-column-offset"]}
     browse_ops["browse-cell"] = browse_ops["browse-rows"] + ["-row-version"]
+    browse_ops.update({"app-plan": ["-project"], "app-prepare": ["-project", "-approval"]})
     if mode not in volume_ops | db_ops.keys() | browse_ops.keys() | {"check", "setup", "fingerprint", "export", "stage", "verify"} or not all(
         re.fullmatch(r"[0-9a-f]{64}", v) for v in (pin, digest)
     ):

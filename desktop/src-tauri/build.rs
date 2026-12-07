@@ -15,6 +15,7 @@ fn main() {
             "migration_preflight",
             "migration_helper",
             "migration_prepare",
+            "migration_prepare_app",
             "migration_volume_plan",
             "migration_volume_copy",
             "migration_database_inspect",

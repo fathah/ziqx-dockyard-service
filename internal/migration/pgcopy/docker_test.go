@@ -20,6 +20,8 @@ import (
 	"github.com/ziqx/ziqx-dockyard-service/internal/config"
 	"github.com/ziqx/ziqx-dockyard-service/internal/migration/prepare"
 	"github.com/ziqx/ziqx-dockyard-service/internal/model"
+	"github.com/ziqx/ziqx-dockyard-service/internal/process"
+	"github.com/ziqx/ziqx-dockyard-service/internal/runtime"
 	"github.com/ziqx/ziqx-dockyard-service/internal/state"
 )
 
@@ -183,6 +185,15 @@ func TestDockerPostgresMigration(t *testing.T) {
 			t.Fatal(err)
 		}
 		namespace := prefix + "-fresh"
+		// A private, empty image proves the service can be created without running
+		// its command. The fixture never pulls an application or invokes its entrypoint.
+		testImage := namespace + "-web:fixture"
+		importImage := exec.CommandContext(ctx, docker, "image", "import", "-", testImage)
+		importImage.Stdin = bytes.NewReader(make([]byte, 1024))
+		if b, err := importImage.CombinedOutput(); err != nil {
+			t.Fatalf("local test image: %v: %s", err, b)
+		}
+		t.Cleanup(func() { command("image", "rm", testImage) })
 		const image = "postgres:16-alpine@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139"
 		// The adoption path saves Compose's own normalized document. Its service
 		// env_file entries point at the source host, including those on siblings.
@@ -190,7 +201,7 @@ func TestDockerPostgresMigration(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(sourceDir, "settings"), 0700); err != nil {
 			t.Fatal(err)
 		}
-		doc := "name: " + namespace + "\nservices:\n  app:\n    image: example.invalid/never-run\n    env_file: [.env, {path: settings/optional.env, required: false}]\n    volumes: [other:/unused]\n  database:\n    image: " + image + "\n    env_file: settings/db.env\n    volumes: [data:/var/lib/postgresql/data]\nvolumes:\n  data: {}\n  other: {}\n"
+		doc := "name: " + namespace + "\nservices:\n  app:\n    profiles: [optional]\n    image: example.invalid/never-run\n    env_file: [.env, {path: settings/optional.env, required: false}]\n    volumes: [other:/unused]\n  web:\n    image: " + testImage + "\n    command: [never-execute]\n    depends_on: [database]\n    env_file: .env\n  database:\n    image: " + image + "\n    env_file: settings/db.env\n    volumes: [data:/var/lib/postgresql/data]\nvolumes:\n  data: {}\n  other: {}\n"
 		projectFiles := map[string]string{".env": "APP_SETTING=fixture\n", ".env.app": "UNCHANGED=ok\n", "settings/db.env": "POSTGRES_PASSWORD=fixture-only\n"}
 		for name, body := range projectFiles {
 			if err := os.WriteFile(filepath.Join(sourceDir, name), []byte(body), 0600); err != nil {
@@ -201,12 +212,12 @@ func TestDockerPostgresMigration(t *testing.T) {
 		if err := os.WriteFile(compose, []byte(doc), 0600); err != nil {
 			t.Fatal(err)
 		}
-		adopted := command("compose", "--project-directory", sourceDir, "-f", compose, "config", "--format", "json", "--no-interpolate", "--no-env-resolution")
+		adopted := command("compose", "--project-directory", sourceDir, "-f", compose, "--profile", "*", "config", "--format", "json", "--no-interpolate", "--no-env-resolution")
 		if !strings.Contains(adopted, filepath.Join(sourceDir, ".env")) {
 			t.Fatal("fixture did not exercise adoption's absolute environment references")
 		}
 		sel := prepare.Selection{Source: s.Source, Destination: s.Destination, Project: s.Project, Service: "app"}
-		compiled, _ := json.Marshal(map[string]any{"services": map[string]any{"database": map[string]any{"image": image, "environment": map[string]string{"POSTGRES_PASSWORD": "fixture-only"}}}})
+		compiled, _ := json.Marshal(map[string]any{"services": map[string]any{"database": map[string]any{"image": image, "environment": map[string]string{"POSTGRES_PASSWORD": "fixture-only"}}, "web": map[string]any{"image": testImage, "environment": map[string]string{"APP_SETTING": "fixture"}}}})
 		pack := prepare.Bundle{Manifest: prepare.Manifest{Selection: sel, Version: 1, Folder: "site", SourceDirectory: sourceDir, Release: "rel-fixture", Instance: "app", Files: map[string]string{}}, Files: map[string][]byte{"active/compose.yml": []byte(adopted), "active/resolved.json": compiled}}
 		for name, body := range projectFiles {
 			pack.Files["active/"+name] = []byte(body)
@@ -302,6 +313,45 @@ func TestDockerPostgresMigration(t *testing.T) {
 		}
 		if sql(strings.TrimPrefix(retry.ID, "docker-"), "restored", "SELECT count(*) FROM ledger") != "1" {
 			t.Fatal("setup retry changed restored rows")
+		}
+		const observed = "existing-prepared"
+		if err := fresh.Store.SyncInventory(model.Inventory{Projects: []model.ExistingProject{{ID: observed, Name: "site", Present: true}}}, true, false, false); err != nil {
+			t.Fatal(err)
+		}
+		local := runtime.Docker{Config: fresh.Config, Store: fresh.Store, Runner: process.Exec{DockerConfig: fresh.Config.DockerConfig, Timeout: time.Minute, Limit: 4 << 20}}
+		if _, err := local.PlanAdoption(ctx, "site"); err == nil || err.Error() != "MIGRATION_SERVICE_MISMATCH" {
+			t.Fatal("expected the original local management blocker", err)
+		}
+		appPlan, err := fresh.PrepareApp(ctx, observed, "")
+		if err != nil || len(appPlan.Options) != 1 || appPlan.Options[0].Service != "web" || len(appPlan.Missing) != 1 {
+			t.Fatalf("stopped app review: %+v %v", appPlan, err)
+		}
+		dbID := strings.TrimPrefix(target.ID, "docker-")
+		identity := func() string {
+			return command("inspect", "--format", "{{.Id}} {{.State.StartedAt}} {{json .Mounts}}", dbID)
+		}
+		beforeDB := identity()
+		token := appPlan.Options[0].Token
+		_, err = fresh.PrepareApp(ctx, observed, strings.Repeat("0", 64))
+		dbFault(t, err, "APP_CHANGED")
+		result, err := fresh.PrepareApp(ctx, observed, token)
+		if err != nil || result.Prepared != "web" {
+			t.Fatal("prepare stopped app", result, err)
+		}
+		if got := command("inspect", "--format", "{{.State.Status}}", namespace+"-web-1"); got != "created" {
+			t.Fatal("app ran", got)
+		}
+		if identity() != beforeDB || sql(dbID, "restored", "SELECT count(*) FROM ledger") != "1" {
+			t.Fatal("database container, storage or restored data changed")
+		}
+		adoption, err := local.PlanAdoption(ctx, "site")
+		if err != nil || adoption.Services != 2 || adoption.State != "stopped" {
+			t.Fatal("destination management recheck", adoption.Services, adoption.State, err)
+		}
+		_, err = fresh.PrepareApp(ctx, observed, token)
+		dbFault(t, err, "APP_CHANGED")
+		if got := command("volume", "ls", "--format", "{{.Name}}", "--filter", "name="+namespace+"_other"); got != "" {
+			t.Fatal("sibling volume was created", got)
 		}
 	})
 	targets, err := dst.DestinationEndpoints(ctx, s, a.ID)

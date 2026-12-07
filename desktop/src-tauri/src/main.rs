@@ -4,6 +4,7 @@
 compile_error!("Dockyard Desktop currently requires macOS Keychain and LocalAuthentication");
 mod auth_window;
 mod credential_cache;
+mod mac_keychain;
 mod domain_https;
 mod migration;
 mod jev;
@@ -1189,10 +1190,14 @@ async fn mutate(
         }
         target
     };
-    let mut review = format!(
-        "Server: {name}\nProject: {}\nAction: {}\n",
-        op.project, if op.action == "blue-green" { "Seamless updates" } else if op.action == "service-update" { "Service update" } else { &op.action }
-    );
+    let local_management = op.action == "migrate";
+    let action_label = match op.action.as_str() {
+        "blue-green" => "Seamless updates",
+        "service-update" => "Service update",
+        "migrate" => "Enable local project management",
+        action => action,
+    };
+    let mut review = format!("Server: {name}\nProject: {}\nAction: {action_label}\n", op.project);
     let body: Value = serde_json::from_str(&op.body).map_err(|_| "Invalid request")?;
     if let Some(env) = body.get("environment").and_then(Value::as_str) {
         review.push_str(&format!("Environment: {env}\n"));
@@ -1209,9 +1214,14 @@ async fn mutate(
         }
     }
     review.push_str(&format!(
-        "\nPayload SHA-256:\n{}\n\nThis changes services on your VPS.",
+        "\nPayload SHA-256:\n{}\n\n",
         hex::encode(sha2::Sha256::digest(op.body.as_bytes()))
     ));
+    review.push_str(if local_management {
+        "Dockyard will save the existing Compose configuration and enable deployment controls on this server. Future deployments use a single instance."
+    } else {
+        "This changes services on your VPS."
+    });
     if op.action == "deploy" {
         review.push_str(if body.get("mode").and_then(Value::as_str) == Some("seamless") {
             "\nSeamless configuration update: start replacements with the submitted environment, verify health, switch traffic, then drain the old apps. Databases and unchanged services remain running. Incompatible changes are rejected without restarting the stack."
@@ -1223,7 +1233,6 @@ async fn mutate(
     if op.action == "service-update" {
         review.push_str(&format!("\nService: {}\nUpdate: {}\nApply the latest saved Configuration .env to this service. Other services and their data volumes remain running.", body.get("service").and_then(Value::as_str).unwrap_or(""), if body.get("mode").and_then(Value::as_str)==Some("seamless") { "Seamless traffic switch after health checks" } else { "Controlled restart of this service" }));
     }
-    if op.action == "migrate" { review.push_str("\nAdopt the reviewed existing Compose stack into Dockyard. Containers, ports and Caddy routes stay in place. Future deployments use a single instance."); }
     if op.action == "route-setup" {
         if body.get("unlink").and_then(Value::as_bool) == Some(true) {
             review.push_str("\nUnlink the reviewed domains from this service and remove their Dockyard Caddy routes. DNS records and containers are unchanged. The domains become available for another service or project.");
@@ -1248,7 +1257,11 @@ async fn mutate(
                 .show()
         }) == rfd::MessageDialogResult::Ok;
         if approved && sensitive {
-            native::authenticate_reason("Confirm a service or traffic change on your VPS")?;
+            native::authenticate_reason(if local_management {
+                "Enable Dockyard management of this existing project"
+            } else {
+                "Confirm a service or traffic change on your VPS"
+            })?;
         }
         Ok(approved)
     })
@@ -1672,6 +1685,7 @@ fn main() {
             migration::migration_preflight,
             migration_prepare::migration_helper,
             migration_prepare::migration_prepare,
+            migration_prepare::app_container::migration_prepare_app,
             migration_prepare::volumes::migration_volume_plan,
             migration_prepare::volumes::migration_volume_copy,
             migration_prepare::databases::migration_database_inspect,

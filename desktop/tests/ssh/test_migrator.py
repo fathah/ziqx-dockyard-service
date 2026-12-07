@@ -59,7 +59,7 @@ put('/docker/site/compose.yml',b'services: {web: {image: original}}\\n')
 put('/docker/site/.env',b'TOKEN=original\\r\\n')
 state = Path(cfg['state_dir'])/'state.db'
 db = sqlite3.connect(state)
-db.executescript('CREATE TABLE projects(id TEXT PRIMARY KEY,data BLOB); CREATE TABLE jobs(project_id TEXT,status TEXT);')
+db.executescript('CREATE TABLE projects(id TEXT PRIMARY KEY,data BLOB); CREATE TABLE jobs(project_id TEXT,status TEXT); CREATE TABLE inventory(id INTEGER PRIMARY KEY, data BLOB NOT NULL);')
 if cfg['server_id']=='old':
     project = Path('/docker/site')
     sha = lambda b: hashlib.sha256(b).hexdigest()
@@ -144,6 +144,13 @@ class MigrationSSHTest(unittest.TestCase):
                 self.assertIn(b"MIGRATION_BINARY_INVALID", command(role, "setup", data=b"partial", check=False).stderr)
                 self.assertEqual(json.loads(command(role, "setup", data=binary).stdout)["state"], "ready")
                 self.assertEqual(json.loads(command(role, "check").stdout)["state"], "ready")
+
+            # A selected host must reject a folder it never set up, even with a
+            # well-formed confirmation. Both commands traverse the shipped wrapper.
+            for op, args in (("app-plan", ()), ("app-prepare", ("1" * 64,))):
+                denied = command("new", op, "existing-unprepared", *args, check=False)
+                self.assertNotEqual(denied.returncode, 0)
+                self.assertIn(b"MIGRATION_DB_APP_FOLDER", denied.stderr)
 
             native = sp.run(["cargo", "test", "--locked", "--manifest-path", str(ROOT / "desktop/src-tauri/Cargo.toml"),
                              "migration_prepare::tests::pinned_ssh_relay", "--", "--ignored", "--exact"],
