@@ -1,4 +1,5 @@
 import Button from "./Button";
+import AppSettings from "./AppSettings";
 import { version as desktopVersion } from "../package.json";
 import useRecentProjects from "./useRecentProjects";
 import DomainHTTPS from "./DomainHTTPS";
@@ -334,7 +335,7 @@ function LockedScreen({
   overlay?: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [stay, setStay] = useState(false);
+  const [stay, setStay] = useState(true);
   // A modal dialog sits above other open dialogs and makes the workspace inert.
   useEffect(() => {
     const node = dialog.current;
@@ -355,63 +356,65 @@ function LockedScreen({
           {error}
         </p>
       )}
-      <Button
-        type="button"
-        className="button primary lock-unlock"
-        disabled={loading || busy}
-        onClick={() => unlock(stay)}
-        autoFocus={!loading}
-      >
-        <Fingerprint size={19} />
-        {loading
-          ? "Checking this Mac…"
-          : busy
-            ? "Waiting for macOS…"
-            : retry
-              ? "Retry"
-              : "Unlock with Touch ID"}
-      </Button>
-      {!retry && (
-        <label className="lock-stay">
-          <input
-            type="checkbox"
-            role="switch"
-            checked={stay}
-            disabled={loading || busy}
-            onChange={(e) => setStay(e.target.checked)}
-          />
-          <span className="lock-stay-track" aria-hidden="true" />
-          Keep unlocked for 1 hour
-        </label>
-      )}
-      {savedServers?.length ? (
-        <label className="workspace-server">
-          Saved servers
-          <select
-            value=""
-            disabled={busy}
-            onChange={(e) => switchServer(e.currentTarget.value)}
-          >
-            <option value="" disabled>
-              Choose a server
-            </option>
-            {savedServers.map(({ id, profile }) => (
-              <option key={id} value={id}>
-                {profile.name} · {profile.server_ip || profile.server_id}
-              </option>
-            ))}
-          </select>
-        </label>
-      ) : revealServers && (
+      <div className="lock-actions">
         <Button
           type="button"
-          className="text-button"
+          className="button primary lock-unlock"
           disabled={loading || busy}
-          onClick={revealServers}
+          onClick={() => unlock(stay)}
+          autoFocus={!loading}
         >
-          Switch server
+          <Fingerprint size={19} />
+          {loading
+            ? "Checking this Mac…"
+            : busy
+              ? "Waiting for macOS…"
+              : retry
+                ? "Retry"
+                : "Unlock with Touch ID"}
         </Button>
-      )}
+        {!retry && (
+          <label className="lock-stay">
+            <input
+              type="checkbox"
+              role="switch"
+              checked={stay}
+              disabled={loading || busy}
+              onChange={(e) => setStay(e.target.checked)}
+            />
+            <span className="lock-stay-track" aria-hidden="true" />
+            Keep unlocked for 1 hour
+          </label>
+        )}
+        {savedServers?.length ? (
+          <label className="workspace-server">
+            Saved servers
+            <select
+              value=""
+              disabled={busy}
+              onChange={(e) => switchServer(e.currentTarget.value)}
+            >
+              <option value="" disabled>
+                Choose a server
+              </option>
+              {savedServers.map(({ id, profile }) => (
+                <option key={id} value={id}>
+                  {profile.name} · {profile.server_ip || profile.server_id}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : revealServers && (
+          <Button
+            type="button"
+            className="text-button"
+            disabled={loading || busy}
+            onClick={revealServers}
+          >
+            Switch server
+          </Button>
+        )}
+      </div>
     </div>
   );
   return overlay ? (
@@ -460,6 +463,7 @@ function App() {
   const recentProjects = useRecentProjects(serverScope, selected);
   const [projectSection, setProjectSection] = useState("overview");
   const [modal, setModal] = useState<Modal>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [jobsReady, setJobsReady] = useState(false);
@@ -499,6 +503,7 @@ function App() {
     setAudit([]);
     setPending(null);
     setModal(null);
+    setSettingsOpen(false);
     setSelected(null);
     setShellRequest(null);
     setLockedServers(null);
@@ -515,6 +520,7 @@ function App() {
     epoch.current++;
     unlocked.current = false;
     setSession((s) => ({ ...s, unlocked: false, stay_until: null }));
+    setSettingsOpen(false);
     setSetupDialog(null);
     setLockedServers(null);
     setLoading(false);
@@ -860,6 +866,15 @@ function App() {
   const shownInventory = preview ? demoInventory : inventory;
   const shownJobs = preview ? demoJobs : jobs;
   const project = shownProjects.find((p) => p.id === selected);
+  const migrationServer =
+    api.native && !preview && session.unlocked && session.profile && activeServer
+      ? {
+          source: session.profile,
+          activeServer,
+          servers: savedServers,
+          openSettings: () => setSettingsOpen(true),
+        }
+      : null;
   const observedProject = selected?.startsWith("observed:")
     ? shownInventory?.projects.find(
         (p) => !p.managed && p.id === selected.slice("observed:".length),
@@ -944,6 +959,15 @@ function App() {
               ))}
             </nav>
             <div className="sidebar-bottom">
+              <Button
+                type="button"
+                className="nav-item"
+                aria-haspopup="dialog"
+                onClick={() => setSettingsOpen(true)}
+              >
+                <Settings2 size={16} />
+                <span>Settings</span>
+              </Button>
               <div
                 className={
                   page === "security" ? "server-footer active" : "server-footer"
@@ -1086,6 +1110,9 @@ function App() {
               )}
               {page === "security" ? (
                 <Security
+                  migration={
+                    migrationServer && <ServerMigration key={activeServer} {...migrationServer} />
+                  }
                   profile={session.profile}
                   unlocked={session.unlocked && !preview}
                   native={api.native}
@@ -1136,6 +1163,18 @@ function App() {
                 <ProjectDetail
                   key={project.id + String(preview)}
                   project={project}
+                  migration={
+                    migrationServer && (
+                      <ServerMigration
+                        key={JSON.stringify([
+                          activeServer, project.id, project.active_slot,
+                          project.slots[project.active_slot ?? ""]?.id, project.service_instances,
+                        ])}
+                        {...migrationServer}
+                        currentProject={project}
+                      />
+                    )
+                  }
                   initialTab={projectSection}
                   preview={preview}
                   enabled={preview || session.unlocked}
@@ -1273,6 +1312,12 @@ function App() {
               </footer>
             )}
           </main>
+          {settingsOpen && !locked && (
+            <AppSettings
+              enabled={api.native && !preview && session.unlocked}
+              close={() => setSettingsOpen(false)}
+            />
+          )}
           {modal && canUse && (
             <OperationModal
               modal={modal}
@@ -1773,6 +1818,7 @@ function Stat({
 }
 export function ProjectDetail({
   project: p,
+  migration,
   initialTab = "overview",
   preview,
   enabled = true,
@@ -1787,6 +1833,7 @@ export function ProjectDetail({
   openShell,
 }: {
   project: Project;
+  migration?: ReactNode;
   preview: boolean;
   enabled?: boolean;
   open: (m: Modal) => void;
@@ -1801,6 +1848,7 @@ export function ProjectDetail({
   openShell?: (service: Service) => void;
 }) {
   const [tab, setTab] = useState(initialTab);
+  const [migrationOpened, setMigrationOpened] = useState(initialTab === "migrate");
   const [configDirty, setConfigDirty] = useState(false);
   const [healthcheckRequest, setHealthcheckRequest] =
     useState<HealthcheckRequest>();
@@ -2052,6 +2100,7 @@ export function ProjectDetail({
           { id: "releases", label: "Releases", icon: History },
           { id: "logs", label: "Logs", icon: Terminal },
           { id: "domains", label: "Domains", icon: Globe2 },
+          { id: "migrate", label: "Migrate", icon: Server },
         ].map(({ id, label }) => (
           <Button
             key={id}
@@ -2065,6 +2114,7 @@ export function ProjectDetail({
                 !window.confirm("Discard your unsaved configuration edits?")
               )
                 return;
+              if (id === "migrate") setMigrationOpened(true);
               setTab(id);
             }}
           >
@@ -2072,6 +2122,21 @@ export function ProjectDetail({
           </Button>
         ))}
       </nav>
+      {migrationOpened && (
+        <div hidden={tab !== "migrate"}>
+          {p.mode !== "compose" || p.state !== "running" || !p.slots[p.active_slot ?? ""]?.id ? (
+            <section className="panel">
+              <h2>Migrate this project</h2>
+              <p>Migration needs a running Compose project with an active release.</p>
+            </section>
+          ) : migration || (
+            <section className="panel">
+              <h2>Migrate this project</h2>
+              <p>Unlock Dockyard Desktop to copy this project to another saved server.</p>
+            </section>
+          )}
+        </div>
+      )}
       {(tab === "overview" || tab === "services") &&
         imageUpdates.length > 0 && (
           <div className="project-image-notice" role="status">
@@ -3405,6 +3470,7 @@ function AuditView({
 }
 function Security({
   profile: p,
+  migration,
   unlocked,
   native,
   busy,
@@ -3421,6 +3487,7 @@ function Security({
   openDomains,
 }: {
   profile: Profile | null;
+  migration: ReactNode;
   unlocked: boolean;
   native: boolean;
   busy: boolean;
@@ -3662,14 +3729,7 @@ function Security({
           <section className="panel"><h2>Databases</h2><p className="muted">Unlock an enrolled server in Dockyard Desktop to browse PostgreSQL tables and rows.</p></section>
         }
         migration={
-          p && native && unlocked ? (
-            <ServerMigration
-              key={activeServer}
-              source={p}
-              activeServer={activeServer}
-              servers={savedServers}
-            />
-          ) : (
+          migration || (
             <section className="panel">
               <h2>Service migration</h2>
               <p className="muted">

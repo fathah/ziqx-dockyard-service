@@ -77,7 +77,7 @@ impl<'a> Stream<'a> {
         if code.is_empty() {
             interrupted(self.host)
         } else {
-            format!("{} · {}", self.host.id, error_message(&code))
+            format!("{} · {}", self.host.name, error_message(&code))
         }
     }
     pub(super) fn eof(&mut self) -> Result<(), String> {
@@ -99,7 +99,7 @@ impl<'a> Stream<'a> {
             .map_err(|_| interrupted(self.host))?;
         self.ch.wait_close().map_err(|_| interrupted(self.host))?;
         if self.ch.exit_status().map_err(|_| interrupted(self.host))? != 0 {
-            return Err(format!("{} · {}", self.host.id, error_message(&code)));
+            return Err(format!("{} · {}", self.host.name, error_message(&code)));
         }
         self.lease.check()
     }

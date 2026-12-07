@@ -8,10 +8,10 @@ Desktop bundles the VPS service version recorded in [`VERSION`](../VERSION) and 
 
 Use **Services → Pull & update → Seamless updates** for a stateless frontend or API with a Compose healthcheck. Dockyard keeps its replica count, checks all replacements and switches traffic before retiring the old group. Other services keep running. An internal API without a direct domain needs the opt-in [HAProxy integration](../docs/HAPROXY_UPDATES.md). Server updates are installed separately through **Server details → Updates** and leave application containers running.
 
-The local Apple Silicon build is **Desktop 0.1.27** with **backend 0.7.50**. To open that build, run this command from the repository root.
+The local Apple Silicon build is **Desktop 0.1.30** with **backend 0.7.52**. To open that build, run this command from the repository root.
 
 ```sh
-open desktop/releases/dockyard-0.1.27/Dockyard.app
+open desktop/releases/dockyard-0.1.30/Dockyard.app
 ```
 
 Quit any previously opened Dockyard instance first so the single-instance guard does not bring an older build to the foreground. This local artifact uses an ad-hoc signature; it is not notarized for distribution.
@@ -43,12 +43,14 @@ Use the **Server** picker above the workspace navigation to switch servers. Dock
 
 ## Stage a service on another server
 
+From **Projects**, open a running Compose project and select **Migrate**. The tab uses that project's active release and suggests the destination when exactly one other saved server is available. Choose **Check servers and continue** to open the app files, database, and volume controls. The source server continues serving traffic while you prepare the copy.
+
 1. Switch to the source server and open **Server details → Migration**. Choose the running project and another saved VPS as the destination.
 2. Select **Check both servers**. Use **Set up migrator** wherever setup is required. Desktop verifies the enrolled SSH host key, Dockyard certificate, server identity and helper checksum. Each server needs a pinned SSH enrollment, root SSH access, Python 3, and a server-wide key with `compose.admin`, `deploy.read` and `deploy.environment`. The bundled executable targets Linux x86-64. Setup installs only the helper and runs its readiness check.
 3. Choose **Continue to migration → App files**, then select the application service from the project’s Compose file. Choose **Copy and verify files** and review the source and destination in the native confirmation. For a multi-service project, the copy includes the shared Compose and environment files. Active release inputs, any independently deployed service revision, editable project files and saved draft inputs are preserved separately. Secret contents travel over the two pinned SSH connections through native memory. Desktop displays a receipt with filenames and a SHA-256 fingerprint.
 4. Use **Verify existing copy** to compare the current source against the files read back from the destination, including after reopening Desktop. Repeating a copy reuses a matching verified snapshot. A new source configuration gets a new snapshot. Missing, unreadable or unsupported required environment references block verification.
 
-The destination keeps the configuration under its Dockyard state directory in `migration-staging/<fingerprint>/`. The migrator opens Dockyard project metadata read-only.
+The default destination folder is `/var/lib/dockyard/migration-staging/<fingerprint>/`. A custom `state_dir` replaces `/var/lib/dockyard`. Expand **App files → Verified files and checksum** to find the folder for a copy. The migrator opens Dockyard project metadata read-only.
 
 ### Copy a service's Docker volumes
 
@@ -63,10 +65,13 @@ Verification covers file contents, names, permissions, numeric ownership, modifi
 
 ## Copy a project database
 
-1. In **Server details → Migration**, choose the destination and search for your project. Check the two migrators, then open **Database**.
+1. Open the project's **Migrate** tab, choose the destination, check the two migrators, then open **Database**. You can also search for any running Compose project from **Server details → Migration**.
 2. Select **Find my database**. Dockyard checks the active app service’s connection settings on your Mac. When it needs a suggestion, TypeSafe Jev compares project and catalog names using an API key saved in Keychain. Review the proposed database, or use **Choose manually** to search. The project list includes its active Compose PostgreSQL services. **Shared VPS PostgreSQL** opens the old server’s core database catalog.
 3. Select **Copy database to** the destination. Dockyard takes a consistent source dump, checks the saved archive, finds the project’s PostgreSQL service and imports after you review the native restore confirmation. An empty snapshot pauses for review. When several destination services are eligible, choose the one the app uses.
-4. Desktop shows **Database copied and verified** after the destination passes verification. The destination service must be running with persistent storage and a new or empty database. If the service is not ready yet, the snapshot remains available on the destination. **Saved snapshots and Jev settings → Use a saved snapshot** resumes a copy after reopening Desktop.
+4. On a fresh destination, choose **Review destination setup**. Review the project folder, PostgreSQL image and named data volume. Choose **Set up destination database** and confirm on your Mac. Dockyard copies the active Compose and environment files into the destination project folder (by default `/docker/<project-folder>`), starts the selected service and checks its cluster and storage. Confirm the import to use the snapshot already on that server. Existing project folders and storage with a different identity require review.
+5. Desktop shows **Database copied and verified** after the destination passes verification. The destination service must be running with persistent storage and a new or empty database. If the service is not ready yet, the snapshot remains available on the destination. **Saved snapshots → Use a saved snapshot** resumes a copy after reopening Desktop.
+
+For Jev suggestions, open **Settings** at the bottom of the sidebar. Under **Jev**, choose **Add API key** and paste your TypeSafe key into the Mac prompt. The key is shared across projects and servers on this Mac. Settings shows whether a key is saved and lets you replace or remove it. **Jev settings** in Migration opens the same dialog and preserves your project selection.
 
 The helper supports PostgreSQL 12 and newer with a compatible dump client. The destination needs the same or a newer PostgreSQL major version, compatible locales and the extensions used by the database. The destination Compose login owns the restored objects. Configure additional login roles and permissions on the destination when the app uses them. Foreign tables and subscriptions require a separate migration.
 
@@ -98,7 +103,7 @@ Choose **Terminal** in the sidebar, then **Connect with Touch ID** for a VPS roo
 
 After the first Touch ID unlock, Dockyard loads only the enrollment needed to connect to the VPS. Provider credentials are loaded when opening Domains → Providers or provider DNS. The root SSH credential is loaded when an SSH feature needs it (such as Terminal or server maintenance); if none is saved, the native root-password prompt appears then. Each successfully loaded credential is cached in zeroizing Rust memory for this app run and later requests reuse that copy. Terminal, setup, and updater connections share the root credential cache, bound to the exact IP, port, and SSH fingerprint. Locks still revoke access and require Touch ID; they retain the process cache so unlocking again does not repeat Keychain reads. Closing or quitting clears it. The macOS login Keychain password is entered only into macOS's own dialog; Dockyard never receives or caches it.
 
-Terminal connections save root passwords in this Mac’s Keychain by default, only after successful SSH authentication. Touch ID still protects root access; passwords stay outside the webview. Failed root authentication invalidates the process copy so reconnecting can request a corrected password, which replaces the saved value after successful authentication. The terminal toolbar shows the target, resolved container name, and connect/disconnect controls on one row; the black terminal fills the remaining window space.
+The native SSH prompt offers **Remember this server’s password in Keychain**. Terminal selects it by default. For setup, updates and migration, select it to reuse the verified credential after quitting. Touch ID still protects root access; passwords stay outside the webview. Failed root authentication invalidates the process copy so reconnecting can request a corrected password, which replaces the saved value after successful authentication. The terminal toolbar shows the target, resolved container name, and connect/disconnect controls on one row; the black terminal fills the remaining window space.
 
 The root terminal opens a full administrative login shell without querying Docker. The terminal icon in **Services** opens that service's running container directly using its exact Compose project and current instance name, including adopted projects and seamless replacements. SSH looks up only that target's name and full ID, then opens a PTY using `docker exec -it … /bin/sh`. There is no container list or picker. Missing or ambiguous targets show an error without opening a root shell. Docker uses the container’s configured user. The API-only `dockyard-link` account and Go API never gain arbitrary shell execution.
 
@@ -142,7 +147,7 @@ Choose **Set up Dockyard on your server** in the Mac app. Select Ubuntu, enter t
 
 Ubuntu 22.04/24.04 x86-64 with working root SSH password access is supported by this installer. The app contains its Ubuntu agent binaries; first-time installation does not depend on a GitHub release. `server:bundle` builds those resources with Docker when building the app from source. It needs Docker Desktop or another functioning local Docker builder.
 
-The server IP/SSH port/fingerprint and restricted connector key are saved in Keychain; the setup root password is never saved or returned to JavaScript. Terminal access has a separate, optional Keychain password. The API remains on the VPS's loopback address, reached through a pinned SSH tunnel automatically when the app is unlocked. Caddy is backed up, adapted and compared before a reload; existing Docker/Compose files are preserved. Installation receipts and generated credentials are saved before writes so the same installation can be resumed after an uncertain disconnect.
+The server IP/SSH port/fingerprint and restricted connector key are saved in Keychain; the verified root password can also be saved there when selected in the native prompt. Terminal, Migration and setup share this choice for the pinned server. The API remains on the VPS's loopback address, reached through a pinned SSH tunnel automatically when the app is unlocked. Caddy is backed up, adapted and compared before a reload; existing Docker/Compose files are preserved. Installation receipts and generated credentials are saved before writes so the same installation can be resumed after an uncertain disconnect.
 
 New setup grants server-wide Compose management. The advanced policy option accepts private root-policy JSON for legacy templates/domains/resource limits; it does not import credential paths or Cloudflare secrets. DNS still requires an explicit VPS Cloudflare configuration and zone-scoped token; the saved IP does not grant DNS permissions. Existing projects remain production observations until explicitly migrated.
 

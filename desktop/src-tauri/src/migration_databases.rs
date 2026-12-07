@@ -167,6 +167,80 @@ pub enum Data {
     Dumps(Vec<Dump>),
     Targets(Vec<Target>),
 }
+
+#[derive(Serialize, Deserialize)]
+pub struct SetupOption {
+    service: String,
+    image: String,
+    volume: String,
+    mount: String,
+    token: String,
+}
+#[derive(Serialize, Deserialize)]
+pub struct SetupPlan {
+    folder: String,
+    options: Vec<SetupOption>,
+}
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum SetupResult {
+    Plan(SetupPlan),
+    Started(Target),
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn migration_database_setup(
+    app: AppHandle,
+    c: State<'_, Control>,
+    server_account: String,
+    destination_id: String,
+    project: String,
+    dump: String,
+    service: String,
+    digest: String,
+    approval: Option<String>,
+) -> Result<SetupResult, String> {
+    selected(&project)?;
+    if !archive_id(&dump)
+        || !protocol::service_name(&service)
+        || !hex_digest(&digest)
+        || approval.as_ref().is_some_and(|a| !hex_digest(a))
+    {
+        return Err("Review the project’s saved snapshot and app files again.".into());
+    }
+    let _gate = c.server_gate.lock().await;
+    let (from, to, lease) = hosts(&c, &server_account, destination_id).await?;
+    native_task(&c, move || {
+        let ssh = to.connect(&app)?;
+        let mut args = vec![from.id.as_str(), to.id.as_str(), &project, &dump, &service, &digest];
+        let plan: SetupPlan = metadata(&ssh, &to, "db-setup-plan", &args, &lease)?;
+        if plan.options.is_empty() || plan.options.iter().any(|o| !protocol::service_name(&o.service) || !hex_digest(&o.token)) {
+            return Err("The destination returned an invalid PostgreSQL setup plan.".into());
+        }
+        let Some(approval) = approval else { return Ok(SetupResult::Plan(plan)); };
+        let option = plan.options.iter().find(|o| o.token == approval)
+            .ok_or("The project’s PostgreSQL settings changed. Review setup again.")?;
+        let message = format!("Start {} on {} ({})?\n\nImage: {}\nProject folder: {}\nData volume: {} at {}\n\nDockyard will install the verified project files and start this PostgreSQL service. Importing the saved snapshot has its own confirmation.",
+            option.service, to.id, to.identity()?.server_ip, option.image, plan.folder, option.volume, option.mount);
+        if native::with_prompt(|| rfd::MessageDialog::new().set_title("Set up destination database")
+            .set_description(message).set_buttons(rfd::MessageButtons::OkCancel).show()) != rfd::MessageDialogResult::Ok {
+            return Err("Database setup cancelled. Your snapshot is saved.".into());
+        }
+        native::authenticate_reason(&format!("Set up PostgreSQL on {}", to.id))?;
+        args.extend([option.service.as_str(), option.token.as_str()]);
+        let mut stream = Stream::open(&ssh, &to, "db-setup-apply", &args, &lease)?;
+        stream.eof()?;
+        let target: Target = parse(&stream.line()?)?;
+        stream.end()?;
+        if target.endpoint.service != option.service || !target.endpoint.id.strip_prefix("docker-").is_some_and(hex_digest)
+            || target.cluster_id.is_empty() || !target.problem.is_empty() {
+            return Err("Check the destination again to verify its PostgreSQL service.".into());
+        }
+        Ok(SetupResult::Started(target))
+    }).await
+}
+
 #[tauri::command]
 pub async fn migration_database_inspect(
     app: AppHandle,

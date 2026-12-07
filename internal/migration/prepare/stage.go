@@ -17,6 +17,9 @@ func (m Manifest) validate(s Selection, digest string) error {
 	if !s.Valid() || m.Selection != s || m.Version != 1 || m.digest() != digest || !digestPattern.MatchString(digest) || !validPath(m.Folder) || strings.Contains(m.Folder, "/") || m.Release == "" || len(m.Release) > 128 || len(m.Files) > maxFiles {
 		return model.Fail("MIGRATION_VERIFY_FAILED")
 	}
+	if d := m.SourceDirectory; d != "" && (!filepath.IsAbs(d) || filepath.Clean(d) != d || filepath.Base(d) != m.Folder) {
+		return model.Fail("MIGRATION_VERIFY_FAILED")
+	}
 	for name, hash := range m.Files {
 		group, _, ok := strings.Cut(name, "/")
 		if !validPath(name) || !ok || group != "active" && group != "instance" && group != "working" && group != "draft" || !digestPattern.MatchString(hash) {
@@ -207,3 +210,34 @@ func verifyDirectory(path string, s Selection, digest string) (Receipt, error) {
 }
 
 func (b *Bundle) Receipt() Receipt { return b.Manifest.receipt() }
+
+// ActiveFiles returns only the verified release and its project-local dependencies.
+// Drafts and working-tree edits must never be used to start a destination service.
+func ActiveFiles(stateDir, server string, s Selection, digest string) (Manifest, map[string][]byte, error) {
+	if _, err := Verify(stateDir, server, s, digest); err != nil {
+		return Manifest{}, nil, err
+	}
+	root, err := os.OpenRoot(filepath.Join(stateDir, stageName, digest))
+	if err != nil {
+		return Manifest{}, nil, err
+	}
+	defer root.Close()
+	var m Manifest
+	meta, err := readFile(root, "manifest.json", 128<<10)
+	if err != nil || secure.Decode(meta, &m) != nil || m.validate(s, digest) != nil {
+		return Manifest{}, nil, model.Fail("MIGRATION_VERIFY_FAILED")
+	}
+	files := map[string][]byte{}
+	for path, hash := range m.Files {
+		name, active := strings.CutPrefix(path, "active/")
+		if !active {
+			continue
+		}
+		data, err := readFile(root, path, maxFile)
+		if err != nil || sum(data) != hash {
+			return Manifest{}, nil, model.Fail("MIGRATION_VERIFY_FAILED")
+		}
+		files[name] = data
+	}
+	return m, files, nil
+}

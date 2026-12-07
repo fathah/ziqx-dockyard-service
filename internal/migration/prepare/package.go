@@ -40,11 +40,14 @@ func (s Selection) Valid() bool {
 
 type Manifest struct {
 	Selection
-	Version  int               `json:"version"`
-	Folder   string            `json:"folder"`
-	Release  string            `json:"release"`
-	Instance string            `json:"instance"`
-	Files    map[string]string `json:"files"`
+	Version int    `json:"version"`
+	Folder  string `json:"folder"`
+	// Set when an active env_file uses an absolute source path. Older bundles
+	// and releases that only use relative paths keep their original digest.
+	SourceDirectory string            `json:"source_directory,omitempty"`
+	Release         string            `json:"release"`
+	Instance        string            `json:"instance"`
+	Files           map[string]string `json:"files"`
 }
 
 type Bundle struct {

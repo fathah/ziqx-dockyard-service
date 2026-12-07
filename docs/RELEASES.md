@@ -29,6 +29,22 @@ sudo install -o root -g root -m 0755 dockyardctl-linux-amd64 /usr/local/bin/dock
 
 Then follow [installation and credentials](INSTALL.md). The daemon requires Linux/root, Docker Compose, Caddy and private policy/credentials before it can start. The downloaded operator client runs as a regular user with its authorized credentials.
 
+## Desktop 0.1.30 · backend 0.7.52
+
+- Destination PostgreSQL setup uses the verified project environment files when an adopted Compose project refers to them by absolute path. If the servers use different project roots, the destination Compose points to the copied files. The private staging folder retains the source Compose and environment files.
+- If the setup review pauses, the Database tab shows which check failed and lets you retry with the saved snapshot.
+
+## Desktop 0.1.29 · backend 0.7.51
+
+- Migration can review and start the project’s Compose PostgreSQL service on a fresh destination, then import its saved snapshot. Setup checks for conflicting files, existing containers and storage before starting the database.
+- The native root SSH prompt offers to save a verified password in this Mac’s Keychain for the selected server.
+- The lock screen has a taller Touch ID button. **Keep unlocked for 1 hour** starts on, and **Switch server** appears below it.
+
+## Desktop 0.1.28 · backend 0.7.50
+
+- Open a running Compose project’s **Migrate** tab to prepare its app files, database, and volumes on another saved server. The tab uses the current project and release. Each verified file copy shows its destination staging folder.
+- Manage the Mac-wide TypeSafe API key in **Settings → Jev**. Fixed missing desktop permissions that blocked the key prompt and **Find my database**.
+
 ## Desktop 0.1.27 · backend 0.7.50
 
 - Migration has a searchable project picker. Database discovery uses the selected project’s active Compose services, with a separate choice for shared VPS PostgreSQL. Find my database checks the app’s connection settings and can ask TypeSafe Jev for a suggestion based on catalog names.

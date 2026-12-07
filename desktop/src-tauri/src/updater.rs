@@ -442,17 +442,7 @@ pub(crate) fn ssh(
         Some(&identity.host_sha256),
     )?;
     let account = terminal::account(&identity.server_ip, identity.port, &identity.host_sha256);
-    let password = native::root_credential(
-        app,
-        format!("{}:{}", identity.server_ip, identity.port),
-        &account,
-        false,
-    )?;
-    if session.userauth_password("root", &password).is_err() || !session.authenticated() {
-        native::terminal_invalidate(&account);
-        return Err("Root SSH login failed. Try again to enter the current password.".into());
-    }
-    native::terminal_remember_for_run(&account, password.as_bytes())?;
+    native::root_login(app, &session, format!("{}:{}", identity.server_ip, identity.port), &account, false, || Ok(()))?;
     Ok(session)
 }
 fn command(session: &Session, cmd: &str, timeout: u32) -> Result<String, String> {

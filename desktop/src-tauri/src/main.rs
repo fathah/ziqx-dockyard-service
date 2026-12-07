@@ -1554,17 +1554,10 @@ async fn terminal_connect(
         lease.check()?;
         let (session, _) = setup::connect(&ssh.server_ip, ssh.port, Some(&ssh.host_sha256))?;
         let account = terminal::account(&ssh.server_ip, ssh.port, &ssh.host_sha256);
-        let password = native::root_credential(&handle, format!("{}:{}", ssh.server_ip, ssh.port), &account, remember)?;
+        native::root_login(&handle, &session, format!("{}:{}", ssh.server_ip, ssh.port), &account, remember, || lease.check())?;
         lease.check()?;
-        if session.userauth_password("root", &password).is_err() || !session.authenticated() {
-            native::terminal_invalidate(&account);
-            return Err("Root SSH login failed. Reconnect to enter the current password.".into());
-        }
-        lease.check()?;
-        if remember { native::terminal_save(&account, password.as_bytes())?; }
-        else { native::terminal_remember_for_run(&account, password.as_bytes())?; }
-        drop(password);
-        terminal::spawn(session, lease, remember, service)
+        let saved = native::root_password_saved(&account).unwrap_or(false);
+        terminal::spawn(session, lease, saved, service)
     }).await?;
     check.check()?;
     if !app
@@ -1651,6 +1644,10 @@ async fn terminal_forget_password(c: State<'_, Control>) -> Result<(), String> {
 }
 
 use sha2::Digest;
+fn desktop_context() -> tauri::Context<tauri::Wry> {
+    tauri::generate_context!()
+}
+
 fn main() {
     let control = Control::new();
     tauri::Builder::default()
@@ -1679,9 +1676,10 @@ fn main() {
             migration_prepare::volumes::migration_volume_copy,
             migration_prepare::databases::migration_database_inspect,
             migration_prepare::databases::sources::migration_database_detect,
-            jev::migration_jev_key,
+            jev::jev_settings,
             migration_prepare::databases::migration_database_dump,
             migration_prepare::databases::migration_database_restore,
+            migration_prepare::databases::migration_database_setup,
             migration_prepare::databases::database_browse,
             migration_prepare::database_browser_helper,
             migration_prepare::databases::migration_database_sync,
@@ -1782,7 +1780,7 @@ fn main() {
             // Sample application activation on the main thread. Webview/window focus
             // changes inside Dockyard must not start the away timer.
         })
-        .build(tauri::generate_context!())
+        .build(desktop_context())
         .expect("Unable to build Dockyard")
         .run(|_, event| {
             if matches!(event, tauri::RunEvent::Exit) { native::clear_credential_cache(); }

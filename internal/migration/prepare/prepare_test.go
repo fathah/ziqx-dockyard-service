@@ -40,7 +40,7 @@ func fixture(t *testing.T) (config.Config, *state.Store, Selection, string, mode
 	working := filepath.Join(c.ProjectsRoot, "original")
 	p := model.Project{ID: "site", State: "running", Mode: "compose", Active: "blue", StorageFolder: "original", Adoption: &model.Adoption{SourceName: "original", ConfigFiles: []string{filepath.Join(working, "stack.yml")}}}
 	meta := runtime.ProjectDirectory(c, p)
-	source := []byte("# exact bytes\r\ninclude: [pieces/app.yaml]\r\nservices:\r\n  web:\r\n    image: example/web\r\n    env_file: [.env.web, config/secrets.env]\r\n  worker:\r\n    image: example/worker\r\n")
+	source := []byte("# exact bytes\r\ninclude: [pieces/app.yaml]\r\nservices:\r\n  web:\r\n    image: example/web\r\n    env_file: [" + filepath.Join(working, ".env.web") + ", config/secrets.env]\r\n  worker:\r\n    image: example/worker\r\n")
 	createRelease := func(name, letter, main string, named map[string]string) model.Release {
 		r := model.Release{ID: "release-" + letter, Environment: "env-" + strings.Repeat(letter, 32)}
 		files, _ := json.Marshal(named)
@@ -99,6 +99,9 @@ func TestServiceRoundTripWithoutWorkloadChanges(t *testing.T) {
 	b, err := Export(c, db, s)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if b.Manifest.SourceDirectory != working {
+		t.Fatal("the active release's absolute environment references lost their project directory")
 	}
 	check := map[string]string{"active/.env": "MAIN=active\r\n", "active/.env.web": "TOKEN=live\n", "working/.env.web": "TOKEN=mirror\n", "working/.env.extra": "", "instance/.env": "MAIN=instance\n", "instance/.env.web": "", "draft/.env": "MAIN=draft\n", "draft/.env.web": "DRAFT=true\n", "active/config/secrets.env": "MULTI='first\nsecond'\r\n", "working/pieces/.env": "INCLUDE=1\n", "active/pieces/.env": "INCLUDE=1\n"}
 	for n, want := range check {

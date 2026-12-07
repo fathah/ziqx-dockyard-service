@@ -21,6 +21,7 @@ type preparation struct {
 	prepare.Selection
 	operation, server, key, digest, release             string
 	endpoint, archive, cluster, databaseHex, rowVersion string
+	dbService, approval                                 string
 	relation                                            uint
 	offset, columnOffset                                int
 }
@@ -38,6 +39,8 @@ func preparationFlags() *preparation {
 	flag.StringVar(&q.release, "release", "", "expected active service release")
 	flag.StringVar(&q.endpoint, "endpoint", "", "selected PostgreSQL endpoint")
 	flag.StringVar(&q.archive, "archive", "", "staged PostgreSQL archive ID")
+	flag.StringVar(&q.dbService, "db-service", "", "destination Compose database service")
+	flag.StringVar(&q.approval, "approval", "", "reviewed database setup plan token")
 	flag.StringVar(&q.cluster, "cluster", "", "expected destination PostgreSQL cluster")
 	flag.StringVar(&q.databaseHex, "database-hex", "", "UTF-8 destination database name in hex")
 	flag.StringVar(&q.rowVersion, "row-version", "", "row version on the selected page")

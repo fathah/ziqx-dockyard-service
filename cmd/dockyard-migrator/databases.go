@@ -98,6 +98,10 @@ func (q preparation) databaseOperation(c config.Config, in io.Reader, out io.Wri
 		result, err = host.Archives(s)
 	case "db-targets":
 		result, err = host.DestinationEndpoints(ctx, s, q.archive)
+	case "db-setup-plan":
+		result, err = host.SetupPlan(ctx, s, q.archive, q.Service, q.digest)
+	case "db-setup-apply":
+		result, err = host.SetupDatabase(ctx, s, q.archive, q.Service, q.digest, q.dbService, q.approval)
 	case "db-restore":
 		name, decodeErr := pgcopy.DecodeName(q.databaseHex)
 		if decodeErr != nil {

@@ -6,6 +6,8 @@ export const unlock = (stay = false) => invoke<Session>("unlock", { stay });
 export const enroll = () => invoke<Session>("enroll");
 export const lock = () => invoke<void>("lock_session");
 export const forget = () => invoke<void>("forget_device");
+export const jevSettings = (action: "status" | "save" | "remove") =>
+  invoke<boolean>("jev_settings", { action });
 export const savedServers = (revealLocked = false) =>
   invoke<SavedServer[]>("server_list", { revealLocked });
 export const addServer = () => invoke<void>("server_add");
@@ -75,13 +77,18 @@ export function migrationVolumeCopy(selection: VolumeSelection, token: string, v
 export type DatabaseSelection = Pick<VolumeSelection, "serverAccount" | "destinationId" | "project">;
 export type DatabaseEndpoint = { id: string; name: string; kind: "docker" | "host"; compose: string; service: string; default_db: string };
 export type DatabaseTarget = DatabaseEndpoint & { cluster_id: string; problem: string };
+export type DatabaseSetupOption = { service: string; image: string; volume: string; mount: string; token: string };
+export type DatabaseSetupPlan = { folder: string; options: DatabaseSetupOption[] };
+export const reviewDatabaseSetup = (selection: DatabaseSelection, dump: string, service: string, digest: string) =>
+  invoke<DatabaseSetupPlan>("migration_database_setup", { ...selection, dump, service, digest, approval: null });
+export const startDestinationDatabase = (selection: DatabaseSelection, dump: string, service: string, digest: string, approval: string) =>
+  invoke<DatabaseTarget>("migration_database_setup", { ...selection, dump, service, digest, approval });
 export type SourceDatabase = { name: string; token: string };
 export type DatabaseGroup = "project" | "shared";
 export type DatabaseChoice = { endpoint: string; instance: string; database: string; token: string };
 export const detectDatabase = (selection: DatabaseSelection, service: string, group: DatabaseGroup) =>
-  invoke<{ choice: DatabaseChoice | null; basis: "settings" | "jev" | "uncertain" | "no_candidates" | "settings_unmatched" }>(
+  invoke<{ choice: DatabaseChoice | null; basis: "settings" | "jev" | "uncertain" | "no_candidates" | "settings_unmatched" | "jev_key_missing" }>(
     "migration_database_detect", { ...selection, service, group });
-export const configureJevKey = (remove: boolean) => invoke<void>("migration_jev_key", { remove });
 export type DatabaseCatalog = { databases: SourceDatabase[]; recovery: boolean };
 type DatabaseContents = { tables: number; rows: number; large_objects: number; large_bytes: number; data_hash: string };
 export type DatabaseDump = DatabaseContents & {

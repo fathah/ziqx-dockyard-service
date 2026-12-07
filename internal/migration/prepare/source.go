@@ -227,7 +227,7 @@ func (x *collector) working(p model.Project) error {
 	var composes []string
 	if p.Adoption != nil {
 		for _, file := range p.Adoption.ConfigFiles {
-			n, err := x.reference(".", file)
+			n, err := ProjectReference(x.dir, ".", file)
 			if err != nil {
 				return err
 			}
@@ -263,15 +263,15 @@ func (x *collector) working(p model.Project) error {
 	return nil
 }
 
-// Referenced env files may have arbitrary names. Resolve literal project-local
-// paths only. An interpolated or external path must never yield a partial success.
-func (x *collector) reference(base, ref string) (string, error) {
+// ProjectReference returns the project-relative path of a literal Compose
+// reference. It never opens the referenced file.
+func ProjectReference(directory, base, ref string) (string, error) {
 	bad := model.Fail("MIGRATION_REFERENCE_UNSUPPORTED")
 	if ref == "" || strings.ContainsAny(ref, "$~\\") {
 		return "", bad
 	}
 	if filepath.IsAbs(ref) {
-		rel, err := filepath.Rel(x.dir, ref)
+		rel, err := filepath.Rel(directory, ref)
 		if err != nil {
 			return "", bad
 		}
@@ -308,9 +308,12 @@ func (x *collector) compose(group, name, base string, data []byte) error {
 		return model.Fail("MIGRATION_COMPOSE_INVALID")
 	}
 	dependency := func(ref string, required bool, kind string) error {
-		rel, err := x.reference(base, ref)
+		rel, err := ProjectReference(x.dir, base, ref)
 		if err != nil {
 			return err
+		}
+		if group == "active" && kind == "env" && filepath.IsAbs(ref) {
+			x.Manifest.SourceDirectory = x.dir
 		}
 		if _, exists := x.Files[group+"/"+rel]; exists && kind == "env" && (rel == ".env" || runtime.ValidEnvFilename(rel)) {
 			return nil

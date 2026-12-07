@@ -26,21 +26,25 @@ const validName = (name: string) =>
 export default function MigrationDatabases({
   selection,
   service,
+  prepareFiles,
   projectName,
   source,
   destination,
   ready,
   busy,
   setBusy,
+  openSettings,
 }: {
   selection: api.DatabaseSelection;
   service: string;
+  prepareFiles: () => Promise<api.MigrationReceipt>;
   projectName: string;
   source: string;
   destination: string;
   ready: boolean;
   busy: boolean;
   setBusy: (text: string) => void;
+  openSettings: () => void;
 }) {
   const [group, setGroup] = useState<api.DatabaseGroup>("project");
   const [manual, setManual] = useState(false);
@@ -54,11 +58,15 @@ export default function MigrationDatabases({
   const [dump, setDump] = useState<api.DatabaseDump | null>(null);
   const [targets, setTargets] = useState<api.DatabaseTarget[] | null>(null);
   const [target, setTarget] = useState<api.DatabaseTarget | null>(null);
+  const [setup, setSetup] = useState<
+    (api.DatabaseSetupPlan & { digest: string }) | null
+  >(null);
+  const [setupToken, setSetupToken] = useState("");
   const [name, setName] = useState("");
   const [verified, setVerified] = useState<api.DatabaseRestore | null>(null);
   const [sync, setSync] = useState<api.DatabaseSync | null>(null);
   const [error, setError] = useState("");
-  const [keyStatus, setKeyStatus] = useState("");
+  const [reviewError, setReviewError] = useState("");
   const [emptyApproved, setEmptyApproved] = useState(false);
   const working = useRef(false);
   const mounted = useRef(true);
@@ -70,24 +78,32 @@ export default function MigrationDatabases({
   }, []);
   const blocked = busy || !ready;
   const eligible = targets?.filter((t) => !t.problem);
-  async function run(label: string, action: () => Promise<void>) {
+  async function run(
+    label: string,
+    action: () => Promise<void>,
+    onFailure: (message: string) => void = setError,
+  ) {
     if (blocked || working.current) return;
     working.current = true;
     setError("");
+    setReviewError("");
     setBusy(label);
     try {
       await action();
     } catch (e) {
-      if (mounted.current) setError(String(e));
+      if (mounted.current) onFailure(String(e));
     } finally {
       working.current = false;
       setBusy("");
     }
   }
   function clearCopy() {
+    setReviewError("");
     setDump(null);
     setTargets(null);
     setTarget(null);
+    setSetup(null);
+    setSetupToken("");
     setName("");
     setVerified(null);
     setSync(null);
@@ -129,7 +145,6 @@ export default function MigrationDatabases({
   function find() {
     void run("Finding the source database…", async () => {
       startOver();
-      setKeyStatus("");
       const result = await api.detectDatabase(selection, service, group);
       if (!mounted.current) return;
       if (result.choice) {
@@ -137,9 +152,11 @@ export default function MigrationDatabases({
         setBasis(result.basis);
       } else {
         setNote(
-          result.basis === "settings_unmatched"
-            ? "The app’s connection settings did not identify an available source. Check its database location below."
-            : "Choose the database your app uses. Dockyard could not identify a unique match.",
+          result.basis === "jev_key_missing"
+            ? "Choose the database below, or add your TypeSafe API key in Jev settings and try Find my database again."
+            : result.basis === "settings_unmatched"
+              ? "The app’s connection settings did not identify an available source. Check its database location below."
+              : "Choose the database your app uses. Dockyard could not identify a unique match.",
         );
         await browse(group);
       }
@@ -164,6 +181,8 @@ export default function MigrationDatabases({
   async function findDestination(snapshot: api.DatabaseDump, auto: boolean) {
     setBusy("Finding the project’s PostgreSQL on " + destination + "…");
     setTargets(null);
+    setSetup(null);
+    setSetupToken("");
     setTarget(null);
     setName("");
     const list = await api.inspectDatabases(selection, "targets", snapshot.id);
@@ -177,6 +196,49 @@ export default function MigrationDatabases({
       setName(db);
       if (auto && validName(db)) await importDump(snapshot, to, db);
     }
+  }
+  function reviewSetup() {
+    if (!dump) return;
+    void run(
+      "Checking the project’s Compose and environment files…",
+      async () => {
+        const receipt = await prepareFiles();
+        if (!mounted.current) return;
+        setBusy("Checking PostgreSQL setup on " + destination + "…");
+        const plan = await api.reviewDatabaseSetup(
+          selection,
+          dump.id,
+          service,
+          receipt.digest,
+        );
+        if (!mounted.current) return;
+        setSetup({ ...plan, digest: receipt.digest });
+        setSetupToken(plan.options.length === 1 ? plan.options[0].token : "");
+      },
+      setReviewError,
+    );
+  }
+  function startDatabase() {
+    if (!dump || !setup || !setupToken) return;
+    void run(
+      "Starting the project’s PostgreSQL on " + destination + "…",
+      async () => {
+        const to = await api.startDestinationDatabase(
+          selection,
+          dump.id,
+          service,
+          setup.digest,
+          setupToken,
+        );
+        if (!mounted.current) return;
+        setTargets([to]);
+        setTarget(to);
+        setSetup(null);
+        const db = databaseName(to, dump);
+        setName(db);
+        await importDump(dump, to, db);
+      },
+    );
   }
   function copy() {
     if (!choice) return;
@@ -256,6 +318,7 @@ export default function MigrationDatabases({
   };
   const done = !!(verified || sync);
   const empty = dump && emptySnapshot(dump) && !emptyApproved;
+  const setupChoice = setup?.options.find((o) => o.token === setupToken);
   return (
     <section className="migration-db" aria-label="Project database">
       <h3>Copy {projectName}’s database</h3>
@@ -405,6 +468,16 @@ export default function MigrationDatabases({
                 {choice ? "Change source" : "Choose manually"}
               </Button>
             )}
+            {!choice && (
+              <Button
+                type="button"
+                className="text-button"
+                aria-haspopup="dialog"
+                onClick={openSettings}
+              >
+                Jev settings
+              </Button>
+            )}
           </div>
           {choice?.database === "postgres" && (
             <p>
@@ -413,7 +486,7 @@ export default function MigrationDatabases({
             </p>
           )}
           <details>
-            <summary>Saved snapshots and Jev settings</summary>
+            <summary>Saved snapshots</summary>
             <div className="migration-db-stage">
               <Button
                 className="button small"
@@ -422,32 +495,6 @@ export default function MigrationDatabases({
               >
                 Use a saved snapshot
               </Button>
-              <p>
-                Jev uses a TypeSafe API key saved in this Mac’s Keychain. Its
-                request contains catalog labels and match indicators.
-              </p>
-              <div className="controls">
-                {[false, true].map((remove) => (
-                  <Button
-                    key={String(remove)}
-                    className="button small"
-                    disabled={blocked}
-                    onClick={() =>
-                      void run("Updating Jev settings…", async () => {
-                        await api.configureJevKey(remove);
-                        setKeyStatus(
-                          remove
-                            ? "Saved key removed."
-                            : "Key saved in Keychain.",
-                        );
-                      })
-                    }
-                  >
-                    {remove ? "Remove saved key" : "Set or replace Jev key"}
-                  </Button>
-                ))}
-              </div>
-              {keyStatus && <p role="status">{keyStatus}</p>}
             </div>
           </details>
         </>
@@ -473,8 +520,12 @@ export default function MigrationDatabases({
             onChange={(id) => {
               const entry = dumps.find((d) => d.id === id);
               if (entry) {
-                clearCopy();
-                setDump(entry);
+                void run("Opening the saved snapshot…", async () => {
+                  clearCopy();
+                  setDump(entry);
+                  if (!emptySnapshot(entry))
+                    await findDestination(entry, false);
+                });
               }
             }}
           />
@@ -514,22 +565,83 @@ export default function MigrationDatabases({
             )}
           </div>
           {targets && !eligible?.length && (
-            <div className="migration-attention" role="status">
-              <strong>Destination database is not ready</strong>
+            <div
+              className={
+                reviewError ? "migration-notice" : "migration-attention"
+              }
+              role={reviewError ? "alert" : "status"}
+            >
+              <strong>
+                {reviewError
+                  ? "PostgreSQL setup review paused"
+                  : targets.length
+                    ? "PostgreSQL needs attention on " + destination
+                    : "Set up PostgreSQL on " + destination}
+              </strong>
               <p>
-                {targets.length
-                  ? targets
-                      .map(
-                        (t) =>
-                          t.service +
-                          " — " +
-                          (problems[t.problem] ?? t.problem),
-                      )
-                      .join(". ")
-                  : "Start this project’s PostgreSQL service on " +
-                    destination +
-                    ", then retry. Your snapshot is saved."}
+                {reviewError ||
+                  (targets.length
+                    ? targets
+                        .map(
+                          (t) =>
+                            t.service +
+                            " — " +
+                            (problems[t.problem] ?? t.problem),
+                        )
+                        .join(". ")
+                    : "Your snapshot is ready to import. Dockyard couldn’t find a running PostgreSQL service for this project on the destination.")}
               </p>
+              {!targets.length && !setup && (
+                <Button
+                  className="button primary"
+                  disabled={blocked}
+                  onClick={reviewSetup}
+                >
+                  {reviewError
+                    ? "Retry setup review"
+                    : "Review destination setup"}
+                </Button>
+              )}
+              {setup && (
+                <div className="migration-db-stage">
+                  {setup.options.length > 1 && (
+                    <MigrationSearchSelect
+                      label="PostgreSQL service to start"
+                      placeholder="Choose a database service"
+                      searchPlaceholder="Search services…"
+                      value={setupToken}
+                      disabled={blocked}
+                      onChange={setSetupToken}
+                      options={setup.options.map((o) => ({
+                        value: o.token,
+                        label: o.service,
+                        detail: o.image,
+                      }))}
+                    />
+                  )}
+                  {setupChoice && (
+                    <>
+                      <p>
+                        Start <strong>{setupChoice.service}</strong> from{" "}
+                        <code>{setupChoice.image}</code> in{" "}
+                        <code>{setup.folder}</code>.
+                      </p>
+                      <p>
+                        Store its database in <code>{setupChoice.volume}</code>{" "}
+                        at <code>{setupChoice.mount}</code>. Your app keeps
+                        serving traffic on {source}.
+                      </p>
+                    </>
+                  )}
+                  <Button
+                    className="button primary"
+                    disabled={blocked || !setupChoice}
+                    onClick={startDatabase}
+                  >
+                    Set up destination database
+                  </Button>
+                </div>
+              )}
             </div>
           )}
           {eligible && eligible.length > 1 && (
@@ -571,7 +683,11 @@ export default function MigrationDatabases({
               </Button>
             )}
             <Button
-              className={empty ? "button small" : "button primary"}
+              className={
+                empty || (targets && !eligible?.length)
+                  ? "button small"
+                  : "button primary"
+              }
               disabled={
                 blocked ||
                 (!!eligible && eligible.length > 1 && !target) ||
@@ -582,7 +698,7 @@ export default function MigrationDatabases({
               {empty
                 ? "Use this empty snapshot"
                 : targets && !eligible?.length
-                  ? "Retry destination"
+                  ? "Check destination again"
                   : "Finish copy to " + destination}
             </Button>
             {!empty && (

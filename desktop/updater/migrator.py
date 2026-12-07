@@ -105,6 +105,8 @@ def main(args):
         "db-sources": [], "db-catalog": ["-endpoint"], "db-dumps": [],
         "db-export": ["-endpoint", "-digest"], "db-stage": ["-endpoint", "-digest"],
         "db-targets": ["-archive"], "db-restore": ["-archive", "-endpoint", "-cluster", "-database-hex"],
+        "db-setup-plan": ["-archive", "-service", "-digest"],
+        "db-setup-apply": ["-archive", "-service", "-digest", "-db-service", "-approval"],
     }
     target_flags = ["-archive", "-endpoint", "-cluster", "-database-hex"]
     db_ops.update({"db-cut-" + op: [] for op in ("control", "status", "state", "bind", "freeze", "frozen", "promote", "refreeze", "reverse-target", "reopen", "plan", "apply", "check", "export", "project", "health")})

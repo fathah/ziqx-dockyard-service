@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +18,7 @@ import (
 	"time"
 
 	"github.com/ziqx/ziqx-dockyard-service/internal/config"
+	"github.com/ziqx/ziqx-dockyard-service/internal/migration/prepare"
 	"github.com/ziqx/ziqx-dockyard-service/internal/model"
 	"github.com/ziqx/ziqx-dockyard-service/internal/state"
 )
@@ -160,6 +163,147 @@ func TestDockerPostgresMigration(t *testing.T) {
 	if a.Rows != 1 || a.Tables != 2 || a.LargeObjects != 1 || a.LargeBytes != 3 {
 		t.Fatalf("unexpected source verification %+v", a.Contents)
 	}
+	t.Run("review and prepare a fresh destination from the saved snapshot", func(t *testing.T) {
+		fresh := host("new")
+		// Keep the fixture's Docker config empty of personal credentials while
+		// supporting Docker Desktop's user-installed Compose plugin.
+		pluginPath, err := exec.CommandContext(ctx, docker, "info", "--format",
+			`{{range .ClientInfo.Plugins}}{{if eq .Name "compose"}}{{.Path}}{{end}}{{end}}`).Output()
+		if plugin := strings.TrimSpace(string(pluginPath)); err == nil && filepath.IsAbs(plugin) {
+			plugins := filepath.Join(fresh.Config.DockerConfig, "cli-plugins")
+			if err := os.Mkdir(plugins, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(plugin, filepath.Join(plugins, "docker-compose")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		dump, err := fresh.Stage(ctx, s, ep, token, bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		namespace := prefix + "-fresh"
+		const image = "postgres:16-alpine@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139"
+		// The adoption path saves Compose's own normalized document. Its service
+		// env_file entries point at the source host, including those on siblings.
+		sourceDir := filepath.Join(t.TempDir(), "site")
+		if err := os.MkdirAll(filepath.Join(sourceDir, "settings"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		doc := "name: " + namespace + "\nservices:\n  app:\n    image: example.invalid/never-run\n    env_file: [.env, {path: settings/optional.env, required: false}]\n    volumes: [other:/unused]\n  database:\n    image: " + image + "\n    env_file: settings/db.env\n    volumes: [data:/var/lib/postgresql/data]\nvolumes:\n  data: {}\n  other: {}\n"
+		projectFiles := map[string]string{".env": "APP_SETTING=fixture\n", ".env.app": "UNCHANGED=ok\n", "settings/db.env": "POSTGRES_PASSWORD=fixture-only\n"}
+		for name, body := range projectFiles {
+			if err := os.WriteFile(filepath.Join(sourceDir, name), []byte(body), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		compose := filepath.Join(sourceDir, "compose.yml")
+		if err := os.WriteFile(compose, []byte(doc), 0600); err != nil {
+			t.Fatal(err)
+		}
+		adopted := command("compose", "--project-directory", sourceDir, "-f", compose, "config", "--format", "json", "--no-interpolate", "--no-env-resolution")
+		if !strings.Contains(adopted, filepath.Join(sourceDir, ".env")) {
+			t.Fatal("fixture did not exercise adoption's absolute environment references")
+		}
+		sel := prepare.Selection{Source: s.Source, Destination: s.Destination, Project: s.Project, Service: "app"}
+		compiled, _ := json.Marshal(map[string]any{"services": map[string]any{"database": map[string]any{"image": image, "environment": map[string]string{"POSTGRES_PASSWORD": "fixture-only"}}}})
+		pack := prepare.Bundle{Manifest: prepare.Manifest{Selection: sel, Version: 1, Folder: "site", SourceDirectory: sourceDir, Release: "rel-fixture", Instance: "app", Files: map[string]string{}}, Files: map[string][]byte{"active/compose.yml": []byte(adopted), "active/resolved.json": compiled}}
+		for name, body := range projectFiles {
+			pack.Files["active/"+name] = []byte(body)
+		}
+		for path, b := range pack.Files {
+			pack.Manifest.Files[path] = fmt.Sprintf("%x", sha256.Sum256(b))
+		}
+		pack.Digest = sum(pack.Manifest)
+		if _, err = prepare.Stage(fresh.Config.StateDir, "new", sel, &pack); err != nil {
+			t.Fatal(err)
+		}
+		// Review and startup must succeed using only the staged files.
+		if err = os.Rename(sourceDir, sourceDir+"-offline"); err != nil {
+			t.Fatal(err)
+		}
+		t.Run("existing app-file receipt with matching project roots", func(t *testing.T) {
+			// Before source_directory was recorded, both servers commonly
+			// used /docker/<folder>. Even review on a fresh VPS must work.
+			folder := filepath.Join(fresh.Config.ProjectsRoot, "site")
+			legacy := pack
+			legacy.Manifest.SourceDirectory = ""
+			legacy.Manifest.Files = maps.Clone(pack.Manifest.Files)
+			legacy.Files = maps.Clone(pack.Files)
+			b := []byte(strings.ReplaceAll(adopted, sourceDir, folder))
+			legacy.Files["active/compose.yml"] = b
+			legacy.Manifest.Files["active/compose.yml"] = fmt.Sprintf("%x", sha256.Sum256(b))
+			legacy.Digest = sum(legacy.Manifest)
+			if _, err := prepare.Stage(fresh.Config.StateDir, "new", sel, &legacy); err != nil {
+				t.Fatal(err)
+			}
+			plan, err := fresh.SetupPlan(ctx, s, dump.ID, "app", legacy.Digest)
+			if err != nil || len(plan.Options) != 1 || plan.Folder != folder {
+				t.Fatal("review of previously staged app files", err)
+			}
+			if _, err := os.Stat(folder); !os.IsNotExist(err) {
+				t.Fatal("review touched the destination project folder", err)
+			}
+		})
+		plan, err := fresh.SetupPlan(ctx, s, dump.ID, "app", pack.Digest)
+		if err != nil || len(plan.Options) != 1 {
+			t.Fatalf("review %+v: %v", plan, err)
+		}
+		opt := plan.Options[0]
+		run := func(token string) (Target, error) {
+			return fresh.SetupDatabase(ctx, s, dump.ID, "app", pack.Digest, "database", token)
+		}
+		if _, err = run(strings.Repeat("0", 64)); err == nil {
+			t.Fatal("started without the reviewed token")
+		}
+		if _, err = os.Stat(plan.Folder); !os.IsNotExist(err) {
+			t.Fatal("review wrote the project folder", err)
+		}
+		command("volume", "create", opt.Volume)
+		_, err = run(opt.Token)
+		dbFault(t, err, "SETUP_CONFLICT")
+		command("volume", "rm", opt.Volume)
+		t.Cleanup(func() {
+			file := filepath.Join(plan.Folder, "compose.yml")
+			if _, err := os.Stat(file); err == nil {
+				command("compose", "-p", namespace, "-f", file, "down", "--volumes")
+			}
+		})
+		target, err := run(opt.Token)
+		if err != nil {
+			t.Fatal("set up destination", err)
+		}
+		if target.Service != "database" || target.Problem != "" || target.ClusterID == dump.ClusterID {
+			t.Fatalf("wrong destination %+v", target)
+		}
+		if got := command("ps", "-a", "--filter", "label=com.docker.compose.project="+namespace, "--format", "{{.Names}}"); got != namespace+"-database-1" {
+			t.Fatal("unexpected containers", got)
+		}
+		if got := command("volume", "ls", "--format", "{{.Name}}", "--filter", "name="+namespace+"_other"); got != "" {
+			t.Fatal("setup created a sibling volume", got)
+		}
+		for name, want := range projectFiles {
+			b, err := os.ReadFile(filepath.Join(plan.Folder, name))
+			if err != nil || string(b) != want {
+				t.Fatal("project file mismatch", name, err)
+			}
+		}
+		_, original, err := prepare.ActiveFiles(fresh.Config.StateDir, "new", sel, pack.Digest)
+		if err != nil || string(original["compose.yml"]) != adopted {
+			t.Fatal("the staged source Compose changed", err)
+		}
+		r, err := fresh.Restore(ctx, s, dump.ID, target.ID, target.ClusterID, "restored")
+		if err != nil || r.Contents != dump.Contents {
+			t.Fatal("restore saved dump", err)
+		}
+		retry, err := run(opt.Token)
+		if err != nil || retry.ID != target.ID || retry.ClusterID != target.ClusterID {
+			t.Fatal("setup retry replaced the cluster", err)
+		}
+		if sql(strings.TrimPrefix(retry.ID, "docker-"), "restored", "SELECT count(*) FROM ledger") != "1" {
+			t.Fatal("setup retry changed restored rows")
+		}
+	})
 	targets, err := dst.DestinationEndpoints(ctx, s, a.ID)
 	if err != nil || len(targets) != 1 || targets[0].ID != "docker-"+to || targets[0].Problem != "" {
 		t.Fatalf("target scope %+v %v", targets, err)

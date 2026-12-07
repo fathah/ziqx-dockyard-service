@@ -347,9 +347,9 @@ export default function TerminalPage({
           </div>
           <div className="terminal-toolbar">
             <Help label="SSH security">
-              Connect to the enrolled VPS over pinned SSH with Touch ID. Root
-              passwords are saved in this Mac’s Keychain only after successful
-              authentication and never enter the webview. Container shells use
+              Connect to the enrolled VPS over pinned SSH with Touch ID. Choose
+              “Remember this server’s password in Keychain” at the Mac prompt
+              to reuse a verified root password after reopening Dockyard. Container shells use
               the container’s configured user. The shell stays open across pages
               and closes when Dockyard locks.
             </Help>

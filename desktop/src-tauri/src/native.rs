@@ -90,13 +90,16 @@ pub fn clear_credential_cache() {
     if let Ok(mut values) = cache().try_lock() { values.clear(); }
 }
 // Check only metadata before Touch ID; never retrieve secret bytes on the lock screen.
-pub fn enrollment_exists() -> Result<bool, String> {
+pub fn credential_exists(service: &str, account: &str) -> Result<bool, String> {
     use security_framework::item::{ItemClass, ItemSearchOptions};
-    match ItemSearchOptions::new().class(ItemClass::generic_password()).service(SERVICE).account(ACCOUNT).load_attributes(true).load_data(false).search() {
+    match ItemSearchOptions::new().class(ItemClass::generic_password()).service(service).account(account).load_attributes(true).load_data(false).search() {
         Ok(items) => Ok(!items.is_empty()),
         Err(e) if e.code() == -25300 => Ok(false),
-        Err(_) => Err("Cannot check saved enrollment".into()),
+        Err(_) => Err("macOS Keychain could not check the saved credential.".into()),
     }
+}
+pub fn enrollment_exists() -> Result<bool, String> {
+    credential_exists(SERVICE, ACCOUNT).map_err(|_| "Cannot check saved enrollment".into())
 }
 pub fn load_optional() -> Result<Option<Zeroizing<Vec<u8>>>, String> {
     credential_load(SERVICE, ACCOUNT)
@@ -204,37 +207,12 @@ fn authenticate_fresh(reason_text: &str) -> Result<(), String> {
     }
 }
 
-pub fn terminal_password(
-    app: &tauri::AppHandle,
-    server: String,
-    remember: bool,
-) -> Result<Zeroizing<String>, String> {
-    password_prompt(
-        app,
-        server,
-        if remember {
-            "Saved in this Mac’s Keychain only after successful SSH authentication. This opens full administrative access."
-        } else {
-            "Kept in memory until Dockyard closes; not saved to disk. This opens full administrative access."
-        },
-    )
-}
-
-#[allow(deprecated)]
-fn password_prompt(
-    app: &tauri::AppHandle,
-    server: String,
-    purpose: &'static str,
-) -> Result<Zeroizing<String>, String> {
-    secure_prompt(app, "Connect to your Ubuntu server", format!("Root SSH password for {server}. {purpose} The SSH fingerprint has already been reviewed."), "Root password", "Connect")
-}
-
 pub fn cloudflare_token(app: &tauri::AppHandle) -> Result<Zeroizing<String>, String> {
-    secure_prompt(app, "Connect Cloudflare", "Paste a user API token with Zone Read and DNS Edit permissions for the domains you want to manage. Saved only in this Mac’s Keychain.".into(), "Cloudflare API token", "Connect")
+    secure_prompt(app, "Connect Cloudflare", "Paste a user API token with Zone Read and DNS Edit permissions for the domains you want to manage. Saved only in this Mac’s Keychain.".into(), "Cloudflare API token", "Connect", None).map(|(value, _)| value)
 }
 
 pub fn jev_key(app: &tauri::AppHandle) -> Result<Zeroizing<String>, String> {
-    secure_prompt(app, "Connect TypeSafe Jev", "Enter your TypeSafe API key. Dockyard saves it in this Mac’s Keychain and uses it to suggest a source database.".into(), "TypeSafe API key", "Use key")
+    secure_prompt(app, "Save Jev API key", "Paste your TypeSafe API key. Dockyard stores it in this Mac’s Keychain for use across your projects and servers.".into(), "TypeSafe API key", "Save key", None).map(|(value, _)| value).map_err(|e| if e == "Connection cancelled" { "Key entry cancelled.".into() } else { e })
 }
 
 #[allow(deprecated)]
@@ -244,7 +222,8 @@ fn secure_prompt(
     detail: String,
     placeholder: &'static str,
     action: &'static str,
-) -> Result<Zeroizing<String>, String> {
+    remember: Option<bool>,
+) -> Result<(Zeroizing<String>, bool), String> {
     let _prompt = PromptScope::new();
     let (tx, rx) = std::sync::mpsc::channel();
     app.run_on_main_thread(move || {
@@ -266,6 +245,13 @@ fn secure_prompt(
             let field: *mut Object = msg_send![field, initWithFrame:NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(360.0, 28.0))];
             let _: () = msg_send![field, setPlaceholderString:ns(placeholder)];
             let _: () = msg_send![alert, setAccessoryView:field];
+            let checkbox = remember.map(|checked| {
+                let _: () = msg_send![alert, setShowsSuppressionButton:objc::runtime::YES];
+                let button: *mut Object = msg_send![alert, suppressionButton];
+                let _: () = msg_send![button, setTitle:ns("Remember this server’s password in Keychain")];
+                let _: () = msg_send![button, setState:checked as isize];
+                button
+            });
             let window: *mut Object = msg_send![alert, window];
             let _: bool = msg_send![window, makeFirstResponder:field];
             let response: isize = msg_send![alert, runModal];
@@ -274,7 +260,11 @@ fn secure_prompt(
                 let value: *mut Object = msg_send![field, stringValue];
                 let ptr: *const std::ffi::c_char = msg_send![value, UTF8String];
                 let password = Zeroizing::new(std::ffi::CStr::from_ptr(ptr).to_string_lossy().into_owned());
-                if password.is_empty() || password.len() > 1024 { Err("Enter a value up to 1024 bytes".into()) } else { Ok(password) }
+                let save = checkbox.is_some_and(|button| {
+                    let state: isize = msg_send![button, state];
+                    state == 1
+                });
+                if password.is_empty() || password.len() > 1024 { Err("Enter a value up to 1024 bytes".into()) } else { Ok((password, save)) }
             } else { Err("Connection cancelled".into()) };
             let _: () = msg_send![field, setStringValue:ns("")];
             let _: () = msg_send![field, release];
@@ -302,12 +292,64 @@ pub fn terminal_invalidate(account: &str) {
     if let Ok(mut values) = cache().lock() { values.set(ROOT_SERVICE, account, None); }
 }
 pub fn terminal_delete(account: &str) -> Result<(), String> { credential_delete(ROOT_SERVICE, account) }
-pub fn root_credential(app: &tauri::AppHandle, server: String, account: &str, remember: bool) -> Result<Zeroizing<String>, String> {
-    if let Some(bytes) = terminal_load(account)? {
-        if bytes.is_empty() || bytes.len() > 1024 { return Err("Saved root password is invalid; forget it in Terminal".into()); }
-        return Ok(Zeroizing::new(std::str::from_utf8(&bytes).map_err(|_| "Saved root password is invalid")?.to_owned()));
+// Serialize the credential lookup through authentication so simultaneous
+// connections to a newly enrolled server cannot open duplicate prompts.
+static ROOT_LOGIN_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub fn root_login(
+    app: &tauri::AppHandle,
+    ssh: &ssh2::Session,
+    server: String,
+    account: &str,
+    remember_default: bool,
+    check_session: impl Fn() -> Result<(), String>,
+) -> Result<(), String> {
+    use tauri::Manager;
+    let control = app.state::<crate::Control>();
+    let generation = control.generation.load(Ordering::SeqCst);
+    let check = || {
+        check_session()?;
+        control.check_generation(generation)
+    };
+    let _login = ROOT_LOGIN_GATE.lock().map_err(|_| "Root login is unavailable")?;
+    check()?;
+    let cached = terminal_load(account)?;
+    let (password, save) = if let Some(bytes) = &cached {
+        if bytes.is_empty() || bytes.len() > 1024 {
+            return Err("Forget the invalid saved root password in Server details → Updates.".into());
+        }
+        let value = std::str::from_utf8(bytes).map_err(|_| "Saved root password is invalid")?;
+        (Zeroizing::new(value.to_owned()), false)
+    } else {
+        secure_prompt(
+            app, "Connect to your Ubuntu server",
+            format!("Enter the root SSH password for {server}. Dockyard verified this server’s SSH fingerprint. Remember the password to reuse it after reopening Dockyard."),
+            "Root password", "Connect", Some(remember_default),
+        )?
+    };
+    check()?;
+    match ssh.userauth_password("root", &password) {
+        Ok(()) if ssh.authenticated() => {}
+        // Only a rejected or expired password invalidates a verified credential.
+        Err(e) if !matches!(e.code(), ssh2::ErrorCode::Session(-15 | -18)) => {
+            return Err("SSH could not complete the root login. Check the connection and retry.".into());
+        }
+        _ => {
+            terminal_invalidate(account);
+            return Err("Root SSH login was rejected. Retry with the current password.".into());
+        }
     }
-    terminal_password(app, server, remember)
+    check()?;
+    if save {
+        terminal_save(account, password.as_bytes())?;
+    } else if cached.is_none() {
+        terminal_remember_for_run(account, password.as_bytes())?;
+    }
+    Ok(())
+}
+
+pub fn root_password_saved(account: &str) -> Result<bool, String> {
+    credential_exists(ROOT_SERVICE, account)
 }
 
 /// Main-thread AppKit activation, independent of which Dockyard control has focus.

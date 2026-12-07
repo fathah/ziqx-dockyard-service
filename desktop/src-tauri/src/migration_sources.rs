@@ -362,10 +362,9 @@ pub async fn migration_database_detect(
     let app_name = scope.app.clone();
     let environment = scope.environment.clone();
     let check = lease.clone();
-    let handle = app.clone();
     let (items, has_settings, multiple_connections) = native_task(&c, move || {
         let args = [from.id.as_str(), to.id.as_str(), project.as_str()];
-        let ssh = from.connect(&handle)?;
+        let ssh = from.connect(&app)?;
         let endpoints = scope.endpoints(&ssh, &from, &args, &check)?;
         let mut hints = HashSet::new();
         if !service.is_empty()
@@ -492,12 +491,13 @@ pub async fn migration_database_detect(
         return Ok(result(Some(0), "settings"));
     }
     let evidence = items.iter().map(|i| &i.evidence).collect::<Vec<_>>();
-    let index = jev::suggest(&app, &c, &lease, &app_name, &environment, &evidence).await?;
+    let suggestion = jev::suggest(&c, &lease, &app_name, &environment, &evidence).await?;
     lease.check()?;
-    Ok(result(
-        index,
-        if index.is_some() { "jev" } else { "uncertain" },
-    ))
+    Ok(match suggestion {
+        jev::Suggestion::Database(index) => result(Some(index), "jev"),
+        jev::Suggestion::Uncertain => result(None, "uncertain"),
+        jev::Suggestion::MissingKey => result(None, "jev_key_missing"),
+    })
 }
 
 #[cfg(test)]

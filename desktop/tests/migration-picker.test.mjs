@@ -65,11 +65,41 @@ test("database copies pause for empty tables and recognize large-object data", a
     const html = renderToStaticMarkup(React.createElement(DatabaseMigration, {
       selection: {serverAccount: "source", destinationId: "destination", project: "billing"},
       projectName: "Billing", service: "web", source: "Old VPS", destination: "New VPS",
-      ready: true, busy: false, setBusy() {},
+      ready: true, busy: false, setBusy() {}, openSettings() {},
     }));
     assert.match(html, /Find my database/);
     assert.match(html, /Choose manually/);
+    assert.match(html, /Jev settings/);
+    assert.doesNotMatch(html, /Set or replace Jev key/);
     assert.doesNotMatch(html, /Finish copy to|Sync newer writes|Database copied and verified/);
+  } finally {
+    await vite.close();
+  }
+});
+
+test("the project Migrate tab pins the project and lists only other ready servers", async () => {
+  const vite = await createServer({
+    server: { middlewareMode: true, hmr: false, ws: false },
+    appType: "custom",
+  });
+  try {
+    const { default: Migration } = await vite.ssrLoadModule("/src/ServerMigration.tsx");
+    const source = { name: "Old VPS", server_id: "old" };
+    const props = {
+      source, activeServer: "source", openSettings() {},
+      servers: [
+        { id: "source", profile: source },
+        { id: "destination", profile: { name: "New VPS" } },
+        { id: "pending", profile: { name: "Pending VPS" }, setup_id: "unfinished" },
+      ],
+    };
+    const currentProject = { id: "cartex-id", app_id: "cartex-demo", active_slot: "blue", slots: { blue: { id: "current" } } };
+    const html = renderToStaticMarkup(React.createElement(Migration, { ...props, currentProject }));
+    assert.match(html, /Migrate cartex-demo/);
+    assert.match(html, /option value="destination"/);
+    assert.doesNotMatch(html, /role="combobox"|option value="(?:source|pending)"|Copy and verify files/);
+    const full = renderToStaticMarkup(React.createElement(Migration, props));
+    assert.match(full, /role="combobox"/);
   } finally {
     await vite.close();
   }

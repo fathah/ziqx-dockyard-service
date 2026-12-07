@@ -16,6 +16,7 @@ const MAX_WIRE: usize = 12 << 20;
 
 struct Host {
     id: String,
+    name: String,
     key: String,
     pin: String,
     ssh: Option<protocol::SshIdentity>,
@@ -24,6 +25,7 @@ impl Host {
     fn enrolled(e: &Enrollment) -> Self {
         Self {
             id: e.server_id.clone(),
+            name: e.name.clone(),
             key: e.key_id.clone(),
             pin: e.server_certificate_sha256.clone(),
             ssh: e.ssh.clone(),
@@ -33,12 +35,12 @@ impl Host {
         self.ssh.as_ref().ok_or_else(|| {
             format!(
                 "{} needs a saved enrollment with a pinned SSH connection.",
-                self.id
+                self.name
             )
         })
     }
     fn connect(&self, app: &AppHandle) -> Result<Session, String> {
-        updater::ssh(app, self.identity()?, None).map_err(|e| format!("{} · {e}", self.id))
+        updater::ssh(app, self.identity()?, None).map_err(|e| format!("{} · {e}", self.name))
     }
 }
 
@@ -152,6 +154,31 @@ fn error_message(code: &str) -> &'static str {
         "MIGRATION_DB_EXTERNAL" => "The source uses foreign tables or subscriptions. Its dependencies require a separate migration.",
         "MIGRATION_DB_DUMP" => "PostgreSQL could not complete the snapshot. Check available resources, compatible PostgreSQL tools, and conflicting schema changes.",
         "MIGRATION_DB_PERSISTENCE" => "Mount a writable named volume or persistent directory for the Compose PostgreSQL data directory before restoring.",
+        "MIGRATION_DB_SETUP_NO_SERVICE" => "The active Compose file has no supported PostgreSQL service. Add the project’s PostgreSQL service and named data volume, then copy the updated app files.",
+        "MIGRATION_DB_SETUP_FOLDER" => "The destination project folder already exists or has changed. Check its files and start its intended PostgreSQL service, then choose Check destination again.",
+        "MIGRATION_DB_SETUP_REGISTERED" => "This project is already managed on the destination. Start its PostgreSQL service there, then choose Check destination again.",
+        "MIGRATION_DB_SETUP_CONFLICT" => "A destination container, volume, or network already uses this Compose identity. Review that resource before starting the project database.",
+        "MIGRATION_DB_SETUP_CHANGED" => "The database setup details changed. Review the destination setup again.",
+        "MIGRATION_DB_SETUP_CONFIG" => "Dockyard could not reproduce this Compose file with the verified project-local environment files. Check App files and the project’s Compose references.",
+        "MIGRATION_DB_SETUP_RELEASE" => "The saved snapshot and the verified app files do not identify the same project configuration. Copy the active release in App files, then retry this review.",
+        "MIGRATION_DB_SETUP_FILE_PATH" => "An environment file points outside the verified project files or uses a reserved path. Check the project’s env_file paths, copy the app files again and retry this review.",
+        "MIGRATION_DB_SETUP_ENV_FILE" => "A required env_file is missing from the project copy. Check the active Compose file under App files and copy its environment files again.",
+        "MIGRATION_DB_SETUP_ENV_CONTROL" => "The project’s .env contains Docker or Compose control settings. Review those settings before starting PostgreSQL on this server.",
+        "MIGRATION_DB_SETUP_COMPOSE_PARSE" => "The active Compose document could not be read. Check its services and env_file declarations in App files.",
+        "MIGRATION_DB_SETUP_AUXILIARY" => "This Compose file uses an include, an extended service or another external configuration source. Automatic PostgreSQL setup requires a self-contained project configuration.",
+        "MIGRATION_DB_SETUP_PROJECT_NAME" => "The Compose project name could not be resolved to a valid Docker project name. Check the name in the active Compose file.",
+        "MIGRATION_DB_SETUP_INTERPOLATION" => "Docker Compose could not expand a variable with the copied environment. Check the variables referenced in the active Compose file and its .env.",
+        "MIGRATION_DB_SETUP_COMPOSE_CLI" => "The Docker Compose plugin on this server does not support the configuration check. Update the plugin and retry this review.",
+        "MIGRATION_DB_SETUP_RENDER" => "Docker Compose could not load the copied project on this server. Check that the destination Compose plugin supports the active configuration.",
+        "MIGRATION_DB_SETUP_IMAGE" => "The PostgreSQL image in the copied Compose file differs from the active release. Verify the project’s image and environment in App files.",
+        "MIGRATION_DB_SETUP_SERVICE" => "This PostgreSQL service has custom startup or host access settings. Prepare it on the destination and choose Check destination again.",
+        "MIGRATION_DB_SETUP_ENV" => "The PostgreSQL credentials or initialization settings could not be matched to the active release. Check the database service’s environment in the project Compose file.",
+        "MIGRATION_DB_SETUP_VOLUME" => "Automatic setup needs a project-owned local named volume mounted at the PostgreSQL data directory. Review the project’s Compose storage.",
+        "MIGRATION_DB_SETUP_NETWORK" => "Automatic setup requires a private project-owned Docker network. Review the project’s Compose networks.",
+        "MIGRATION_DB_SETUP_PORT" => "The Compose file publishes PostgreSQL outside loopback. Limit its host port to loopback or prepare the service on the destination.",
+        "MIGRATION_DB_SETUP_BUSY" => "Another database setup is running. Check the destination again when it finishes.",
+        "MIGRATION_DB_SETUP_START" => "Docker could not start the reviewed PostgreSQL service. Check image access, available disk space and port conflicts on the destination, then retry setup.",
+        "MIGRATION_DB_SETUP_WAIT" | "MIGRATION_DB_SETUP_TARGET" => "PostgreSQL started but has not passed the restore checks. Choose Check destination again for its status. Your snapshot is saved.",
         "MIGRATION_DB_SPACE" => "The destination has insufficient free space for this database operation.",
         "MIGRATION_DB_INCOMPLETE" | "MIGRATION_DB_VERIFY" => "The dump transfer or integrity check failed. Stage a fresh dump.",
         "MIGRATION_DB_STORAGE" | "MIGRATION_DB_LIMIT" => "Dockyard could not safely read or store the database migration data.",
@@ -179,7 +206,7 @@ pub mod volumes;
 fn interrupted(host: &Host) -> String {
     format!(
         "Connection to {} was interrupted. Check the migrator and verify the copy again.",
-        host.id
+        host.name
     )
 }
 
@@ -243,7 +270,7 @@ fn remote(
         .map_err(|_| interrupted())?;
     ch.wait_close().map_err(|_| interrupted())?;
     if ch.exit_status().map_err(|_| interrupted())? != 0 {
-        return Err(format!("{} · {}", host.id, error_message(&diagnostic)));
+        return Err(format!("{} · {}", host.name, error_message(&diagnostic)));
     }
     lease.check()?;
     Ok(bytes)
@@ -395,7 +422,7 @@ pub async fn migration_prepare(
         let selection = [from.id.as_str(), to.id.as_str(), project.as_str(), service.as_str()];
         for (connection, host) in [(&source, &from), (&dest, &to)] {
             if probe(connection, host, &lease)?.state != HelperState::Ready {
-                return Err(format!("{} · {}", host.id, error_message("MIGRATION_HELPER_REQUIRED")));
+                return Err(format!("{} · {}", host.name, error_message("MIGRATION_HELPER_REQUIRED")));
             }
         }
 
@@ -501,6 +528,7 @@ mod tests {
             .unwrap();
         let host = Host {
             id: id.into(),
+            name: id.into(),
             key: "control-01".into(),
             pin: peer.tls_pin.clone(),
             ssh: None,

@@ -1,6 +1,6 @@
 // TypeSafe receives a closed choice of catalog labels. Tokens, environment
 // values and server credentials are kept out of the serializable request types.
-use crate::{native, native_task, session, terminal::Lease, Control};
+use crate::{blocking_task, native, session, terminal::Lease, Control};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -108,12 +108,20 @@ fn ask_key(app: &AppHandle) -> Result<Zeroizing<String>, String> {
     Ok(key)
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyAction {
+    Status,
+    Save,
+    Remove,
+}
+
 #[tauri::command]
-pub async fn migration_jev_key(
+pub async fn jev_settings(
     app: AppHandle,
     c: State<'_, Control>,
-    remove: bool,
-) -> Result<(), String> {
+    action: KeyAction,
+) -> Result<bool, String> {
     let lease = {
         let mut inner = c.inner.lock().await;
         Lease {
@@ -121,41 +129,57 @@ pub async fn migration_jev_key(
             expected: session(&mut inner)?.generation,
         }
     };
-    let _gate = c.provider_gate.lock().await;
-    native_task(&c, move || {
+    let gate = c.provider_gate.clone().lock_owned().await;
+    blocking_task(move || {
+        let _gate = gate;
         lease.check()?;
-        if remove {
-            return native::credential_delete(SERVICE, ACCOUNT);
-        }
-        let key = ask_key(&app)?;
+        let saved = match action {
+            KeyAction::Status => native::credential_exists(SERVICE, ACCOUNT)?,
+            KeyAction::Save => {
+                let key = ask_key(&app)?;
+                lease.check()?;
+                native::credential_save(SERVICE, ACCOUNT, key.as_bytes())?;
+                true
+            }
+            KeyAction::Remove => {
+                native::credential_delete(SERVICE, ACCOUNT)?;
+                false
+            }
+        };
         lease.check()?;
-        native::credential_save(SERVICE, ACCOUNT, key.as_bytes())
+        Ok(saved)
     })
     .await
 }
 
+pub enum Suggestion {
+    MissingKey,
+    Uncertain,
+    Database(usize),
+}
+
 pub async fn suggest(
-    app: &AppHandle,
     c: &Control,
     lease: &Lease,
     name: &str,
     environment: &str,
     choices: &[&Candidate],
-) -> Result<Option<usize>, String> {
-    let body = request_body(name, environment, choices)?;
-    let _gate = c.provider_gate.lock().await;
+) -> Result<Suggestion, String> {
     let check = lease.clone();
-    let handle = app.clone();
-    let (key, new) = native_task(c, move || {
+    let gate = c.provider_gate.clone().lock_owned().await;
+    let saved = blocking_task(move || {
+        let _gate = gate;
         check.check()?;
-        if let Some(saved) = native::credential_load(SERVICE, ACCOUNT)? {
-            let key = std::str::from_utf8(&saved).map_err(|_| "Replace the saved TypeSafe key.")?;
-            Ok((Zeroizing::new(key.to_owned()), false))
-        } else {
-            Ok((ask_key(&handle)?, true))
-        }
+        native::credential_load(SERVICE, ACCOUNT)
     })
     .await?;
+    lease.check()?;
+    let Some(saved) = saved else {
+        return Ok(Suggestion::MissingKey);
+    };
+    let key = std::str::from_utf8(&saved)
+        .map_err(|_| "Replace the TypeSafe API key in Settings → Jev.")?;
+    let body = request_body(name, environment, choices)?;
     let client = Client::builder()
         .https_only(true)
         .no_proxy()
@@ -167,14 +191,14 @@ pub async fn suggest(
     lease.check()?;
     let mut response = client
         .post(URL)
-        .bearer_auth(key.as_str())
+        .bearer_auth(key)
         .json(&body)
         .send()
         .await
         .map_err(|_| "Could not reach TypeSafe. Retry detection or choose a database manually.")?;
     match response.status().as_u16() {
         200 => (),
-        401 | 403 => return Err("TypeSafe rejected the API key. Replace it in Jev settings or choose a database manually.".into()),
+        401 | 403 => return Err("TypeSafe rejected the API key. Replace it in Settings → Jev or choose a database manually.".into()),
         402 => return Err("The TypeSafe account has insufficient credit. Choose a database manually or update its billing.".into()),
         429 => return Err("TypeSafe is busy. Retry shortly or choose a database manually.".into()),
         _ => return Err("TypeSafe could not complete this suggestion. Choose a database manually or retry.".into()),
@@ -192,15 +216,29 @@ pub async fn suggest(
     }
     let choice = decision(&bytes, choices.len())?;
     lease.check()?;
-    if new {
-        native::credential_save(SERVICE, ACCOUNT, key.as_bytes())?;
-    }
-    Ok(choice)
+    Ok(match choice {
+        Some(index) => Suggestion::Database(index),
+        None => Suggestion::Uncertain,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn desktop_permissions_cover_jev_settings_and_migration_actions() {
+        let mut context = crate::desktop_context();
+        let authority = context.runtime_authority_mut();
+        for command in ["jev_settings", "migration_database_detect", "migration_database_setup"] {
+            assert!(
+                authority
+                    .resolve_access(command, "main", "main", &tauri::ipc::Origin::Local)
+                    .is_some(),
+                "The main desktop window must be able to invoke {command}"
+            );
+        }
+    }
+
     fn fixture() -> Candidate {
         Candidate {
             database: "cartex_prod".into(),

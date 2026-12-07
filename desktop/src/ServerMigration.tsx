@@ -64,14 +64,18 @@ export default function ServerMigration({
   source,
   activeServer,
   servers,
+  currentProject,
+  openSettings,
 }: {
   source: Profile;
   activeServer: string | null | undefined;
   servers: SavedServer[];
+  currentProject?: Project;
+  openSettings: () => void;
 }) {
   const [projects, setProjects] = useState<Project[] | null>(null);
-  const [destinationId, setDestinationId] = useState("");
-  const [project, setProject] = useState("");
+  const [destinationId, setDestinationId] = useState<string | null>(null);
+  const [pickedProject, setPickedProject] = useState("");
   const [loading, setLoading] = useState(true);
   const [projectError, setProjectError] = useState("");
   const [projectAttempt, setProjectAttempt] = useState(0);
@@ -95,8 +99,18 @@ export default function ServerMigration({
   const destinations = servers.filter(
     ({ id, setup_id }) => id !== activeServer && !setup_id,
   );
+  const scoped = !!currentProject;
+  const onlyDestination = destinations.length === 1 ? destinations[0].id : null;
+  useEffect(() => {
+    if (scoped && onlyDestination && destinationId === null)
+      setDestinationId(onlyDestination);
+  }, [scoped, onlyDestination, destinationId]);
   const destination = destinations.find(({ id }) => id === destinationId);
-  const selected = projects?.find((p) => p.id === project);
+  const selected =
+    currentProject ?? projects?.find((p) => p.id === pickedProject);
+  const project = selected?.id ?? "";
+  const activeSlot = selected?.active_slot;
+  const route = selected && routedService(selected);
   const release = selected?.slots[selected.active_slot ?? ""]?.id;
   const sides = ["source", "destination"] as const;
   const ready = sides.every((side) => {
@@ -118,6 +132,7 @@ export default function ServerMigration({
   }, [task]);
 
   useEffect(() => {
+    if (scoped) return;
     let active = true;
     setLoading(true);
     setProjectError("");
@@ -142,15 +157,15 @@ export default function ServerMigration({
     return () => {
       active = false;
     };
-  }, [projectAttempt]);
+  }, [projectAttempt, scoped]);
 
   useEffect(() => {
     let active = true;
-    if (!selected) return;
+    if (!project) return;
     void api
       .read<{ services: Service[] }>({
         kind: "project",
-        project: selected.id,
+        project,
         view: "services",
       })
       .then(
@@ -159,12 +174,11 @@ export default function ServerMigration({
           const choices = [
             ...new Map(
               services
-                .filter((s) => s.slot === selected.active_slot)
+                .filter((s) => s.slot === activeSlot)
                 .map((s) => [s.name, s]),
             ).values(),
           ].sort((a, b) => a.name.localeCompare(b.name));
           setServices(choices);
-          const route = routedService(selected);
           setService(
             choices.length === 1
               ? choices[0].name
@@ -181,7 +195,7 @@ export default function ServerMigration({
     return () => {
       active = false;
     };
-  }, [selected, serviceAttempt]);
+  }, [project, activeSlot, route, release, serviceAttempt]);
 
   function clearResult() {
     setReceipt(null);
@@ -194,6 +208,7 @@ export default function ServerMigration({
   ) {
     if (!activeServer || !destination) return;
     setBusy(install ? "Setting up the migrator…" : "Checking migrators…");
+    const checked = { ...helpers };
     try {
       for (const side of check) {
         let result: api.MigratorStatus | string;
@@ -207,8 +222,17 @@ export default function ServerMigration({
         } catch (cause) {
           result = String(cause);
         }
-        setHelpers((prev) => ({ ...prev, [side]: result }));
+        checked[side] = result;
+        setHelpers({ ...checked });
       }
+      if (
+        scoped &&
+        sides.every((side) => {
+          const status = checked[side];
+          return typeof status === "object" && status.state === "ready";
+        })
+      )
+        setTask("files");
     } finally {
       setBusy("");
     }
@@ -307,7 +331,9 @@ export default function ServerMigration({
     >
       <header className="migration-heading">
         <div>
-          <h2 tabIndex={-1}>Migrate a project</h2>
+          <h2 tabIndex={-1}>
+            {scoped ? `Migrate ${projectName}` : "Migrate a project"}
+          </h2>
           <p>
             Prepare a copy on another server while {source.name} serves traffic.
           </p>
@@ -318,7 +344,8 @@ export default function ServerMigration({
             disabled={changing}
             onClick={() => setTask("setup")}
           >
-            <ArrowLeft size={14} /> Change selection
+            <ArrowLeft size={14} />{" "}
+            {scoped ? "Change destination" : "Change selection"}
           </Button>
         )}
       </header>
@@ -363,36 +390,45 @@ export default function ServerMigration({
               </select>
             </label>
           </div>
-          <MigrationSearchSelect
-            label="Project"
-            searchPlaceholder="Search projects by name or environment…"
-            placeholder={
-              loading
-                ? "Loading projects…"
-                : projects?.length
-                  ? "Choose a project"
-                  : "No running Compose projects"
-            }
-            options={(projects ?? []).map((p) => ({
-              value: p.id,
-              label: p.app_id || p.adoption?.source_name || p.id,
-              detail: p.environment,
-              keywords: [
-                p.id,
-                p.adoption?.source_name,
-                p.adoption?.compose_project,
-              ].join(" "),
-            }))}
-            value={project}
-            disabled={changing || loading || !projects?.length}
-            onChange={(id) => {
-              setProject(id);
-              setServices(null);
-              setService("");
-              setServiceError("");
-              changeContext();
-            }}
-          />
+          {!scoped && (
+            <MigrationSearchSelect
+              label="Project"
+              searchPlaceholder="Search projects by name or environment…"
+              placeholder={
+                loading
+                  ? "Loading projects…"
+                  : projects?.length
+                    ? "Choose a project"
+                    : "No running Compose projects"
+              }
+              options={(projects ?? []).map((p) => ({
+                value: p.id,
+                label: p.app_id || p.adoption?.source_name || p.id,
+                detail: p.environment,
+                keywords: [
+                  p.id,
+                  p.adoption?.source_name,
+                  p.adoption?.compose_project,
+                ].join(" "),
+              }))}
+              value={project}
+              disabled={changing || loading || !projects?.length}
+              onChange={(id) => {
+                setPickedProject(id);
+                setServices(null);
+                setService("");
+                setServiceError("");
+                changeContext();
+              }}
+            />
+          )}
+          {scoped && !destinations.length && (
+            <p>
+              Add a destination in{" "}
+              <strong>Server details → Manage Servers</strong> to copy this
+              project.
+            </p>
+          )}
           {projectError && (
             <div role="alert" className="migration-notice">
               <p>{projectError}</p>
@@ -456,7 +492,11 @@ export default function ServerMigration({
                   disabled={changing || !activeServer}
                   onClick={() => void checkHelpers(sides)}
                 >
-                  {ready ? "Recheck servers" : "Check both servers"}
+                  {ready
+                    ? "Recheck servers"
+                    : scoped
+                      ? "Check servers and continue"
+                      : "Check both servers"}
                 </Button>
                 {ready && (
                   <Button
@@ -561,6 +601,10 @@ export default function ServerMigration({
                     <p>
                       SHA-256 <code>{receipt.digest}</code>
                     </p>
+                    <p>
+                      Folder in the destination’s Dockyard state directory{" "}
+                      <code>migration-staging/{receipt.digest}/</code>
+                    </p>
                   </details>
                   <Button
                     className="button small"
@@ -582,6 +626,7 @@ export default function ServerMigration({
                   destination.id,
                   project,
                   release,
+                  routedService(selected) || service,
                 ])}
                 selection={{
                   serverAccount: activeServer,
@@ -592,6 +637,31 @@ export default function ServerMigration({
                 source={source.name}
                 projectName={projectName || selected.id}
                 service={routedService(selected) || service}
+                prepareFiles={async () => {
+                  const appService = routedService(selected) || service;
+                  if (!release || !appService)
+                    throw new Error(
+                      "Choose the active application service in App files.",
+                    );
+                  if (
+                    receipt?.release === release &&
+                    receipt.service === appService &&
+                    receipt.project === project &&
+                    receipt.source === source.server_id &&
+                    receipt.destination === destination.profile.server_id
+                  )
+                    return receipt;
+                  const files = await api.migrationPrepare(
+                    activeServer,
+                    destination.id,
+                    project,
+                    appService,
+                    release,
+                  );
+                  setReceipt(files);
+                  return files;
+                }}
+                openSettings={openSettings}
                 ready={ready}
                 busy={changing}
                 setBusy={setBusy}

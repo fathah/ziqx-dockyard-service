@@ -441,9 +441,9 @@ export default function SetupWizard({
                   <strong>
                     SSH user · root
                     <Help label="setup root password">
-                      Entered in a native macOS secure field after SSH
-                      verification. Used for setup only; never saved. Terminal
-                      password storage is a separate option.
+                      Dockyard asks for the password after checking the SSH
+                      fingerprint. Select “Remember this server’s password in
+                      Keychain” to reuse it for setup, migration and Terminal.
                     </Help>
                   </strong>
                   <p className="muted">

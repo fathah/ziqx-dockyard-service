@@ -1,5 +1,6 @@
 import Button from "./Button";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import Dialog from "./Dialog";
+import { useEffect, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   Cloud,
@@ -7,7 +8,6 @@ import {
   RefreshCw,
   Trash2,
   Pencil,
-  X,
   ArrowUpRight,
   ChevronLeft,
   ChevronRight,
@@ -164,46 +164,6 @@ function Pagination({
         <ChevronRight size={16} />
       </Button>
     </div>
-  );
-}
-function Dialog({
-  title,
-  children,
-  close,
-  busy,
-}: {
-  title: string;
-  children: ReactNode;
-  close: () => void;
-  busy?: boolean;
-}) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    ref.current?.showModal();
-  }, []);
-  return (
-    <dialog
-      ref={ref}
-      className="provider-dialog"
-      onCancel={(e) => {
-        e.preventDefault();
-        if (!busy) close();
-      }}
-    >
-      <div className="provider-dialog-heading">
-        <h2>{title}</h2>
-        <Button
-          type="button"
-          className="icon-button"
-          disabled={busy}
-          onClick={close}
-          aria-label="Close"
-        >
-          <X size={20} />
-        </Button>
-      </div>
-      {children}
-    </dialog>
   );
 }
 function DomainProvidersPanel({

@@ -160,11 +160,28 @@ pre {
   font-weight: 750;
   letter-spacing: -0.9px;
 }
-.lock-unlock {
+.lock-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+  align-items: center;
+  gap: 14px;
+  margin-top: 30px;
+}
+.lock-actions .button.lock-unlock {
   width: 100%;
   min-height: 50px;
-  margin-top: 30px;
-  font-size: 14px;
+  font-size: 15px;
+}
+.lock-actions .button.lock-unlock svg {
+  width: 19px;
+  height: 19px;
+}
+.lock-card .lock-actions .text-button {
+  min-height: 32px;
+}
+.lock-actions .workspace-server {
+  justify-self: stretch;
 }
 /* Lock over the open workspace; blurred so nothing behind stays legible. */
 .lock-overlay {
@@ -185,7 +202,6 @@ pre {
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  margin-top: 18px;
   color: #5d6a62;
   font-size: 13px;
   cursor: pointer;
