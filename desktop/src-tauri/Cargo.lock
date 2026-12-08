@@ -1027,12 +1027,13 @@ dependencies = [
 
 [[package]]
 name = "dockyard-desktop"
-version = "0.1.42"
+version = "0.1.45"
 dependencies = [
  "base64 0.22.1",
  "block",
  "cocoa",
  "core-foundation",
+ "flate2",
  "hex",
  "hmac",
  "libc",

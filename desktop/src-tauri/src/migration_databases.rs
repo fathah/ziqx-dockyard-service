@@ -1,5 +1,5 @@
 // The webview receives catalog entries and verification receipts. Archive bytes
-// cross only the two enrolled SSH channels.
+// travel directly between the enrolled servers during the initial PostgreSQL copy.
 use super::{hex_digest, hosts, remote, stream::Stream, Host};
 use crate::{native, native_task, protocol, terminal, Control};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -295,63 +295,22 @@ pub struct Progress {
     bytes: u64,
 }
 
-fn relay(
-    source: &Session,
-    from: &Host,
-    dest: &Session,
-    to: &Host,
-    project: &str,
-    endpoint: &str,
-    database: &Database,
-    lease: &terminal::Lease,
+fn direct_snapshot(
+    source: &Session, from: &Host, dest: &Session, to: &Host, project: &str,
+    endpoint: &str, database: &Database, lease: &terminal::Lease,
     progress: impl Fn(&'static str, u64),
+    password: impl FnOnce() -> Result<zeroize::Zeroizing<String>, String>,
 ) -> Result<Dump, String> {
-    let args = [
-        from.id.as_str(),
-        to.id.as_str(),
-        project,
-        endpoint,
-        &database.token,
-    ];
-    let mut src = Stream::open(source, from, "db-export", &args, lease)?;
-    src.eof()?;
-    let header = src.line()?;
-    let h: Header = parse(&header)?;
-    if !matches(&h, &[&from.id, &to.id, project])
-        || h.token != database.token
-        || h.endpoint != endpoint
-        || h.database != database.name
-    {
-        return Err("The selected source database changed. Refresh the catalog.".into());
+    let args = [&*from.id, &*to.id, project, endpoint, &database.token, &hex::encode(database.name.as_bytes())];
+    let dump: Dump = super::direct::run((source, from), (dest, to), "db-snapshot-direct",
+        &args, lease, progress, password)?;
+    if !matches(&dump.header, &[&from.id, &to.id, project]) || dump.header.endpoint != endpoint
+        || dump.header.token != database.token || dump.header.database != database.name
+        || dump.seal.bytes == 0 || !hex_digest(&dump.seal.sha256)
+        || !hex_digest(&dump.seal.contents.data_hash) || !hex_digest(&dump.seal.binding) {
+        return Err("The verified snapshot does not match the selected database.".into());
     }
-    let mut dst = Stream::open(dest, to, "db-stage", &args, lease)?;
-    dst.write(&header)?;
-    let mut sha = Sha256::new();
-    let bytes = src.copy_frames(
-        &mut dst,
-        |chunk| sha.update(chunk),
-        |n| progress("transfer", n),
-    )?;
-    progress("source_verify", bytes);
-    let footer = src.line()?;
-    let seal: Seal = parse(&footer)?;
-    src.end()?;
-    if seal.bytes != bytes
-        || seal.sha256 != hex::encode(sha.finalize())
-        || !hex_digest(&seal.contents.data_hash)
-        || !hex_digest(&seal.binding)
-    {
-        return Err("The transferred dump failed its source checksum.".into());
-    }
-    dst.write(&footer)?;
-    dst.eof()?;
-    progress("destination_verify", bytes);
-    let stored: Dump = parse(&dst.line()?)?;
-    dst.end()?;
-    if stored.header != h || stored.seal != seal {
-        return Err("The staged dump does not match its source.".into());
-    }
-    Ok(stored)
+    Ok(dump)
 }
 
 #[tauri::command]
@@ -394,7 +353,7 @@ pub async fn migration_database_dump(
             db.name, from.id, to.id
         ))?;
         let dest = to.connect(&app)?;
-        relay(
+        direct_snapshot(
             &source,
             &from,
             &dest,
@@ -406,6 +365,7 @@ pub async fn migration_database_dump(
             |phase, bytes| {
                 let _ = on_progress.send(Progress { phase, bytes });
             },
+            || native::direct_ssh_password(&app, &from.name, &to.name),
         )
     })
     .await
@@ -761,13 +721,18 @@ mod tests {
             &lease,
         )
         .unwrap();
-        assert!(cat.databases.iter().any(|d| d.name == "separate_db"));
+        assert!(cat.databases.iter().all(|d| d.name != "separate_db"));
         let db = cat
             .databases
             .iter()
             .find(|d| d.name == "legacy_app")
             .unwrap();
-        let a = relay(&src, &from, &dst, &to, s[2], &ep.id, db, &lease, |_, _| {}).unwrap();
+        let to = Host { ssh: Some(protocol::SshIdentity {
+            server_ip: std::env::var("DOCKYARD_TEST_DIRECT_DEST").unwrap(), port: 22,
+            host_sha256: String::new(), private_key: String::new(),
+        }), ..to };
+        let a = direct_snapshot(&src, &from, &dst, &to, s[2], &ep.id, db, &lease, |_, _| {},
+            || Ok(zeroize::Zeroizing::new("dockyard-fixture-only".into()))).unwrap();
         assert_eq!(a.seal.contents.rows, 2);
         let saved = archives(&dst, &to, &s, &lease).unwrap();
         assert_eq!(saved[0].header.id, a.header.id);

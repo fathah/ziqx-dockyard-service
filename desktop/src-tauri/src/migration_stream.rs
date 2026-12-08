@@ -8,7 +8,6 @@ use zeroize::Zeroizing;
 #[derive(Debug)]
 pub(super) enum RelayError {
     DestinationDisconnected(String),
-    SourceOpenDisconnected(String),
     Other(String),
 }
 
@@ -28,7 +27,6 @@ impl From<RelayError> for String {
     fn from(error: RelayError) -> Self {
         match error {
             RelayError::DestinationDisconnected(message)
-            | RelayError::SourceOpenDisconnected(message)
             | RelayError::Other(message) => message,
         }
     }

@@ -24,7 +24,6 @@
 .migration-context,
 .migration-context > span,
 .migration-caption,
-.migration-ok,
 .migration-success > strong {
   display: flex;
   align-items: center;
@@ -164,35 +163,135 @@
   background: #eaf3fe;
   color: #164d88;
 }
-.migration-readiness ul {
-  display: grid;
-  gap: 6px;
+.readiness-heading,
+.readiness-host,
+.readiness-status {
+  display: flex;
+  align-items: center;
+}
+.readiness-heading {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+.readiness-heading p,
+.readiness-count,
+.readiness-host small {
+  color: #59616d;
+}
+.readiness-count {
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.readiness-list {
   margin: 0;
   padding: 0;
   list-style: none;
-  max-width: 36rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
 }
-.migration-readiness li {
+.readiness-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: 5px 12px;
+  gap: 10px 16px;
+  padding: 14px 16px;
 }
-.migration-readiness li strong {
+.readiness-row + .readiness-row {
+  border-top: 1px solid var(--line);
+}
+.readiness-host {
+  gap: 10px;
+  overflow-wrap: anywhere;
+}
+.readiness-host-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: var(--soft);
+  color: #536175;
+}
+.readiness-host small,
+.readiness-host strong {
+  display: block;
+}
+.readiness-host small {
+  margin-bottom: 2px;
+  font-size: 11px;
+}
+.readiness-status {
+  justify-self: start;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: 20px;
   font-size: 12px;
   font-weight: 600;
+  line-height: 1.3;
+  color: #545c67;
+  background: #f1f2f5;
 }
-.migration-readiness li p,
-.migration-readiness li button {
+.readiness-status[data-state="ready"] {
+  color: #246344;
+  background: #eaf5ee;
+}
+.readiness-status[data-state="failed"] {
+  color: #973e32;
+  background: #fbeeea;
+}
+.readiness-status[data-state="setup_required"] {
+  color: #785115;
+  background: #fcf3de;
+}
+.readiness-status:is([data-state="checking"], [data-state="installing"]) {
+  color: #205e9b;
+  background: #ebf4ff;
+}
+.readiness-followup {
   grid-column: 1 / -1;
-  justify-self: start;
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  min-width: 0;
+  padding-left: 42px;
 }
-.migration-readiness li p {
-  white-space: pre-line;
+.readiness-followup p,
+.readiness-followup details {
+  max-width: 100%;
+  font-size: 13px;
   overflow-wrap: anywhere;
-  color: #963d2f;
 }
-.migration-ok,
+.readiness-followup details {
+  color: #58616d;
+}
+.readiness-followup pre {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--soft);
+  white-space: pre-wrap;
+  font-size: 12px;
+}
+.readiness-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+@container (max-width: 390px) {
+  .readiness-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .readiness-followup {
+    padding-left: 0;
+  }
+}
 .migration-success > strong {
   color: #216342;
 }

@@ -173,6 +173,12 @@ pub fn jev_key(app: &tauri::AppHandle) -> Result<Zeroizing<String>, String> {
     secure_prompt(app, "Save Jev API key", "Paste your TypeSafe API key. Dockyard stores it in this Mac’s Keychain for use across your projects and servers.".into(), "TypeSafe API key", "Save key", None).map(|(value, _)| value).map_err(|e| if e == "Connection cancelled" { "Key entry cancelled.".into() } else { e })
 }
 
+pub fn direct_ssh_password(app: &tauri::AppHandle, source: &str, destination: &str) -> Result<Zeroizing<String>, String> {
+    secure_prompt(app, "Sign in for server-to-server copy",
+        format!("Enter the root SSH password for {destination}. Dockyard sends it to {source} for this direct SSH connection to the verified destination."),
+        "Destination root password", "Connect", None).map(|(password, _)| password)
+}
+
 #[allow(deprecated)]
 fn secure_prompt(
     app: &tauri::AppHandle,

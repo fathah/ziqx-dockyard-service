@@ -11,6 +11,19 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
+func TestProjectNameInSetupEnv(t *testing.T) {
+	for _, assignment := range []string{"COMPOSE_PROJECT_NAME=source", " export 'COMPOSE_PROJECT_NAME' = source", `"COMPOSE_PROJECT_NAME"="source"`} {
+		if hasSetupEnvControl([]byte(assignment + "\r\nAPP_ENV=prod\n")) {
+			t.Fatal("rejected project name with an explicit destination namespace")
+		}
+		for _, other := range []string{"DOCKER_HOST=x", "COMPOSE_FILE=x", "export COMPOSE_PROJECT_NAME_EXTRA=x", "'BUILDX_CONFIG'=x"} {
+			if !hasSetupEnvControl([]byte(assignment+"\n"+other)) || !hasSetupEnvControl([]byte(other+"\n"+assignment)) {
+				t.Fatal("accepted another CLI control", other)
+			}
+		}
+	}
+}
+
 func TestSetupUsesOnlyStagedEnvironmentReferences(t *testing.T) {
 	const root = "/source/projects/site"
 	files := map[string][]byte{".env": {}, "config/prod.env": {}}

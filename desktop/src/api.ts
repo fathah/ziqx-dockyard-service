@@ -123,8 +123,12 @@ export type DatabaseRestore = DatabaseContents & { database: string; digest: str
 type DatabaseViews = { sources: DatabaseEndpoint[]; catalog: DatabaseCatalog; dumps: DatabaseDump[]; targets: DatabaseTarget[] };
 export const inspectDatabases = <V extends keyof DatabaseViews>(selection: DatabaseSelection, view: V, selector = "") =>
   invoke<DatabaseViews[V]>("migration_database_inspect", { ...selection, view, selector });
-export function stageDatabase(selection: DatabaseSelection, endpoint: string, token: string, report: (p: VolumeProgress) => void) {
-  const onProgress = new Channel<VolumeProgress>();
+type SnapshotProgress = {
+  phase: "direct_connect" | "capture" | "direct_transfer" | "direct_bytes" | "source_verify" | "destination_verify";
+  bytes: number;
+};
+export function stageDatabase(selection: DatabaseSelection, endpoint: string, token: string, report: (p: SnapshotProgress) => void) {
+  const onProgress = new Channel<SnapshotProgress>();
   onProgress.onmessage = report;
   return invoke<DatabaseDump>("migration_database_dump", { ...selection, endpoint, token, onProgress });
 }

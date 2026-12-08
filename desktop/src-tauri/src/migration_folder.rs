@@ -1,9 +1,4 @@
-use super::{
-    hex_digest,
-    mongo::Progress,
-    stream::{RelayError, Stream},
-    Host, Receipt, RemoteFailure,
-};
+use super::{hex_digest, mongo::Progress, stream::Stream, Host, Receipt};
 use crate::terminal;
 use serde::{Deserialize, Serialize};
 use ssh2::Session;
@@ -36,82 +31,57 @@ pub struct FolderReceipt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
 }
-pub(super) fn transfer(
-    source: (&Session, &Host),
-    destination: (&Session, &Host),
+pub(super) fn direct(
+    (src, from): (&Session, &Host),
+    (dst, to): (&Session, &Host),
     config: &Receipt,
     lease: &terminal::Lease,
     updates: &Channel<Progress>,
-    verify_only: bool,
-    reconnect_destination: impl FnOnce() -> Result<Session, String>,
-    reconnect_source: impl FnOnce() -> Result<Session, String>,
+    password: impl FnOnce() -> Result<zeroize::Zeroizing<String>, String>,
 ) -> Result<FolderReceipt, String> {
-    let mut snapshot = None;
-    match transfer_once(
-        source,
-        destination,
-        config,
-        lease,
-        updates,
-        verify_only,
-        &mut snapshot,
-    ) {
-        Err(RelayError::DestinationDisconnected(first)) if !verify_only => {
-            // The source completion seal has not been sent. The receiver
-            // discards its incomplete tree; never append to a broken stream.
-            lease.check()?;
-            let _ = updates.send(Progress {
-                phase: "reconnect",
-                bytes: 0,
-            });
-            let context =
-                |last: String| format!("{last}\n\nOriginal destination interruption:\n{first}");
-            let dst = reconnect_destination().map_err(&context)?;
-            // The interrupted export channel has closed. A new export can use
-            // the original authenticated source session and must match its snapshot.
-            let mut restart = |session: &Session| {
-                transfer_once(
-                    (session, source.1),
-                    (&dst, destination.1),
-                    config,
-                    lease,
-                    updates,
-                    false,
-                    &mut snapshot,
-                )
-            };
-            lease.check()?;
-            match restart(source.0) {
-                Err(RelayError::SourceOpenDisconnected(source_error)) => {
-                    lease.check()?;
-                    let _ = updates.send(Progress {
-                        phase: "reconnect_source",
-                        bytes: 0,
-                    });
-                    let src = reconnect_source().map_err(|e| {
-                        context(format!(
-                            "{e}\n\nOriginal source interruption:\n{source_error}"
-                        ))
-                    })?;
-                    lease.check()?;
-                    restart(&src).map_err(|e| context(e.into()))
-                }
-                result => result.map_err(|e| context(e.into())),
-            }
-        }
-        result => result.map_err(String::from),
-    }
+    let args = [
+        &*from.id,
+        &*to.id,
+        &config.project,
+        &config.service,
+        &config.release,
+        &config.digest,
+    ];
+    let receipt = super::direct::run((src, from), (dst, to), "db-folder-direct", &args, lease,
+        |phase, bytes| { let _ = updates.send(Progress { phase, bytes }); }, password)?;
+    validate_saved(&receipt, config)?;
+    Ok(receipt)
 }
 
-fn transfer_once(
+pub(super) fn validate_saved(receipt: &FolderReceipt, config: &Receipt) -> Result<(), String> {
+    let s = &receipt.snapshot;
+    if s.source != config.source
+        || s.destination != config.destination
+        || s.project != config.project
+        || s.release != config.release
+        || s.service != config.service
+        || s.config_digest != config.digest
+        || !crate::protocol::id(&s.folder)
+        || s.entries == 0
+        || !hex_digest(&s.digest)
+        || !hex_digest(&s.witness)
+        || !receipt.backup.starts_with('/')
+        || !receipt.project_path.ends_with(&format!("/{}", s.folder))
+    {
+        return Err("The verified backup does not match this project and server pair.".into());
+    }
+    Ok(())
+}
+
+pub(super) fn transfer(
     (src, from): (&Session, &Host),
     (dst, to): (&Session, &Host),
     config: &Receipt,
     lease: &terminal::Lease,
     updates: &Channel<Progress>,
     verify_only: bool,
-    first_snapshot: &mut Option<Snapshot>,
-) -> Result<FolderReceipt, RelayError> {
+    reconnect: impl FnMut() -> Result<Session, String>,
+) -> Result<FolderReceipt, String> {
     let args = [
         from.id.as_str(),
         to.id.as_str(),
@@ -124,7 +94,7 @@ fn transfer_once(
         let _ = updates.send(Progress { phase, bytes });
     };
     progress(if verify_only { "scan" } else { "capture" }, 0);
-    let mut source = Stream::open_checked(
+    let mut source = Stream::open(
         src,
         from,
         if verify_only {
@@ -134,11 +104,7 @@ fn transfer_once(
         },
         &args,
         lease,
-    )
-    .map_err(|e| match e {
-        RemoteFailure::Disconnected(message) => RelayError::SourceOpenDisconnected(message),
-        other => RelayError::Other(other.into()),
-    })?;
+    )?;
     source.eof()?;
     let head = source.line()?;
     let snapshot: Snapshot =
@@ -164,45 +130,29 @@ fn transfer_once(
     {
         return Err("The project folder changed. Refresh the migration.".into());
     }
-    if first_snapshot
-        .as_ref()
-        .is_some_and(|first| first != &snapshot)
-    {
-        return Err("The source folder changed before the connection was restored. Review it and start a new copy.".into());
-    }
-    let snapshot = first_snapshot.insert(snapshot);
-    let mut dest = Stream::open(
-        dst,
-        to,
-        if verify_only {
-            "db-folder-verify"
-        } else {
-            "db-folder-stage"
-        },
-        &args,
-        lease,
-    )?;
-    dest.write_payload(&head)?;
-    let mut bytes = 0;
-    if verify_only {
+    let response = if verify_only {
         source.end()?;
+        let mut dest = Stream::open(dst, to, "db-folder-verify", &args, lease)?;
+        dest.write(&head)?;
+        dest.eof()?;
+        progress("verify", 0);
+        let response = dest.line()?;
+        dest.end()?;
+        response
     } else {
-        bytes = source.copy_frames(&mut dest, |_| {}, |n| progress("transfer", n))?;
-        let footer = source.line()?;
-        source.end()?;
-        let seal: String =
-            serde_json::from_slice(&footer).map_err(|_| "Invalid folder verification.")?;
-        if !hex_digest(&seal) {
-            return Err("The source folder changed during transfer.".into());
-        }
-        dest.write(&footer)?;
-    }
-    dest.eof()?;
-    progress("verify", bytes);
+        super::folder_upload::deliver(
+            &mut source,
+            &head,
+            (dst, to),
+            &args,
+            lease,
+            progress,
+            reconnect,
+        )?
+    };
     let receipt: FolderReceipt =
-        serde_json::from_slice(&dest.line()?).map_err(|_| "Invalid destination folder receipt.")?;
-    dest.end()?;
-    if *snapshot != receipt.snapshot
+        serde_json::from_slice(&response).map_err(|_| "Invalid destination folder receipt.")?;
+    if snapshot != receipt.snapshot
         || !receipt.backup.starts_with('/')
         || !receipt
             .project_path
@@ -239,25 +189,33 @@ mod tests {
         )
         .unwrap();
         let config = receipt(&result, &selection, "release-a").unwrap();
-        // Interrupt an actual TCP connection after a complete payload frame.
-        // Keep a Session clone alive so the fd cannot be reused by a retry.
-        let destination = dst.clone();
-        let interrupted = std::sync::atomic::AtomicBool::new(false);
+        // Disconnect two successive destination sessions at different acknowledged
+        // offsets. Keep the same source export open throughout.
+        use std::{
+            os::fd::AsRawFd,
+            sync::{Arc, Mutex},
+        };
+        let socket = Arc::new(Mutex::new(dst.clone()));
+        let watch = Arc::clone(&socket);
+        let cuts = std::sync::atomic::AtomicU64::new(0);
         let updates = Channel::new(move |body| {
-            use std::os::fd::AsRawFd;
-            let event = body.deserialize::<serde_json::Value>().unwrap();
-            if event["phase"] == "transfer"
-                && event["bytes"].as_u64().unwrap() > 0
-                && !interrupted.swap(true, std::sync::atomic::Ordering::SeqCst)
+            use std::sync::atomic::Ordering;
+            let e = body.deserialize::<serde_json::Value>().unwrap();
+            let index = cuts.load(Ordering::SeqCst);
+            if e["phase"] == "transfer"
+                && index < 2
+                && e["bytes"].as_u64().unwrap() >= (index + 1) * 262144
             {
+                let peer = watch.lock().unwrap();
                 assert_eq!(
-                    unsafe { libc::shutdown(destination.as_raw_fd(), libc::SHUT_RDWR) },
+                    unsafe { libc::shutdown(peer.as_raw_fd(), libc::SHUT_RDWR) },
                     0
                 );
+                cuts.fetch_add(1, Ordering::SeqCst);
             }
             Ok(())
         });
-        let mut reconnected = false;
+        let mut resumed = 0;
         let copied = transfer(
             (&src, &from),
             (&dst, &to),
@@ -266,13 +224,15 @@ mod tests {
             &updates,
             false,
             || {
-                reconnected = true;
-                Ok(fixture_connection("new").0)
+                resumed += 1;
+                let replacement = fixture_connection("new").0;
+                *socket.lock().unwrap() = replacement.clone();
+                Ok(replacement)
             },
-            || panic!("a healthy source must keep its authenticated connection"),
         )
         .unwrap();
-        assert!(reconnected && copied.installed);
+        assert_eq!(resumed, 2);
+        assert!(copied.installed);
         assert!(copied.snapshot.bytes > 608256);
         let healthy = fixture_connection("new").0;
         let verified = transfer(
@@ -283,59 +243,94 @@ mod tests {
             &Channel::new(|_| Ok(())),
             true,
             || panic!("verification must not replay a copy"),
-            || panic!("verification must not reconnect the source"),
         )
         .unwrap();
         assert!(verified.installed && verified.snapshot == copied.snapshot);
         assert_eq!(verified.project_path, "/docker/site");
 
-        // If the source also goes away while reconnecting the destination,
-        // preserve the first failure alongside the new source handshake error.
-        let source_socket = src.clone();
-        let destination_socket = healthy.clone();
-        let updates = Channel::new(move |body| {
-            use std::os::fd::AsRawFd;
-            let event = body.deserialize::<serde_json::Value>().unwrap();
-            if event["phase"] == "transfer" {
-                unsafe { libc::shutdown(destination_socket.as_raw_fd(), libc::SHUT_RDWR) };
-            } else if event["phase"] == "reconnect" {
-                unsafe { libc::shutdown(source_socket.as_raw_fd(), libc::SHUT_RDWR) };
-            }
+        // Authenticate between the containers and independently verify the direct copy.
+        let peer = Host {
+            ssh: Some(crate::protocol::SshIdentity {
+                server_ip: std::env::var("DOCKYARD_TEST_DIRECT_DEST").unwrap(),
+                port: 22,
+                host_sha256: String::new(),
+                private_key: String::new(),
+            }),
+            ..to
+        };
+        let stages = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&stages);
+        let direct_updates = Channel::new(move |message| {
+            let event = message.deserialize::<serde_json::Value>().unwrap();
+            seen.lock()
+                .unwrap()
+                .push(event["phase"].as_str().unwrap().to_owned());
             Ok(())
         });
-        let failed = transfer(
+        let copied_direct = direct(
             (&src, &from),
-            (&healthy, &to),
+            (&healthy, &peer),
             &config,
             &lease,
-            &updates,
-            false,
-            || Ok(fixture_connection("new").0),
-            || Err("old · SSH handshake failed (fixture)".into()),
+            &direct_updates,
+            || Ok(zeroize::Zeroizing::new("dockyard-fixture-only".into())),
         )
-        .err()
-        .expect("both connections were interrupted");
-        assert!(failed.starts_with("old · SSH handshake failed"), "{failed}");
-        assert!(failed.contains("Operation: db-folder-stage"), "{failed}");
-        assert!(failed.contains("Operation: db-folder-export"), "{failed}");
-        let (src, _) = fixture_connection("old");
-        let (healthy, _) = fixture_connection("new");
+        .unwrap();
+        assert_eq!(copied_direct.backup, copied.backup);
+        assert!(stages
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|phase| phase == "direct_transfer"));
+        let to = peer;
 
-        // A reconnect must never accept a different source tree, even when
-        // the project, release and configuration digest still match.
-        let mut previous = Some(copied.snapshot);
-        previous.as_mut().unwrap().witness = "0".repeat(64);
-        let changed = transfer_once(
-            (&src, &from),
-            (&healthy, &to),
-            &config,
+        // A damaged or truncated upload never reaches the actual folder helper.
+        let ticket = uuid::Uuid::new_v4().simple().to_string();
+        let mut args = vec![
+            "old",
+            "new",
+            "site",
+            "web",
+            "release-a",
+            &config.digest,
+            &ticket,
+        ];
+        let response = remote(
+            &healthy,
+            &to,
+            "db-folder-upload-start",
+            &args,
+            None,
+            4096,
             &lease,
-            &Channel::new(|_| Ok(())),
-            false,
-            &mut previous,
-        );
+        )
+        .unwrap();
+        let path: std::path::PathBuf = serde_json::from_slice(&response).unwrap();
+        let sftp = healthy.sftp().unwrap();
+        let mut partial = sftp
+            .open_mode(&path, ssh2::OpenFlags::WRITE, 0, ssh2::OpenType::File)
+            .unwrap();
+        std::io::Write::write_all(&mut partial, b"incomplete").unwrap();
+        partial.close().unwrap();
+        let different = "0".repeat(64);
+        args.push(&different);
+        let failure = remote(
+            &healthy,
+            &to,
+            "db-folder-upload-apply",
+            &args,
+            None,
+            16384,
+            &lease,
+        )
+        .unwrap_err();
         assert!(
-            matches!(changed, Err(RelayError::Other(message)) if message.contains("source folder changed"))
+            failure.contains("MIGRATION_FOLDER_UPLOAD_CHECKSUM"),
+            "{failure}"
+        );
+        assert_eq!(
+            sftp.lstat(&path).unwrap_err().code(),
+            ssh2::ErrorCode::SFTP(2)
         );
     }
 }

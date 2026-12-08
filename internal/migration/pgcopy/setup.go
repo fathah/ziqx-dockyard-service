@@ -28,7 +28,19 @@ const setupMarker = ".dockyard-db-setup"
 const setupLabel = "io.ziqx.dockyard.db-setup"
 
 var composeName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,127}$`)
-var composeControl = regexp.MustCompile(`(?m)^\s*(?:export\s+)?["']?(?:COMPOSE_|DOCKER_|BUILDX_)`)
+var composeControl = regexp.MustCompile(`^\s*(?:export\s+)?["']?(?:COMPOSE_|DOCKER_|BUILDX_)`)
+var projectNameAssignment = regexp.MustCompile(`^\s*(?:export\s+)?(?:COMPOSE_PROJECT_NAME|"COMPOSE_PROJECT_NAME"|'COMPOSE_PROJECT_NAME')[ \t]*=`)
+
+func hasSetupEnvControl(env []byte) bool {
+	// Every setup Compose invocation pins --project-name. Keep the original
+	// assignment for service env_file consumers and reject other CLI controls.
+	for line := range bytes.SplitSeq(env, []byte("\n")) {
+		if composeControl.Match(line) && !projectNameAssignment.Match(line) {
+			return true
+		}
+	}
+	return false
+}
 
 type SetupOption struct {
 	Service string `json:"service"`
@@ -103,7 +115,7 @@ func (h Host) stagedSetupFiles(s Selection, a Header, app, digest string) (setup
 			}
 			dirs[parent] = true
 		}
-		if n == ".env" && composeControl.Match(b) {
+		if n == ".env" && hasSetupEnvControl(b) {
 			return f, fail("SETUP_ENV_CONTROL")
 		}
 	}

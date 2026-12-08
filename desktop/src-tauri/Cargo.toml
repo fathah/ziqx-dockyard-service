@@ -1,6 +1,6 @@
 [package]
 name = "dockyard-desktop"
-version = "0.1.42"
+version = "0.1.45"
 edition = "2021"
 rust-version = "1.88"
 
@@ -17,6 +17,7 @@ tokio = { version = "1", features = ["sync", "time"] }
 sha2 = "0.10"
 hmac = "0.12"
 hex = "0.4"
+flate2 = "1"
 base64 = "0.22"
 uuid = { version = "1", features = ["v4"] }
 zeroize = { version = "1", features = ["derive", "serde"] }

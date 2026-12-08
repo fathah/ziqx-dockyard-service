@@ -64,7 +64,8 @@ export default function MigrationDatabases({
   const [name, setName] = useState("");
   const [verified, setVerified] = useState<api.DatabaseRestore | null>(null);
   const [sync, setSync] = useState<api.DatabaseSync | null>(null);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<{ message: string; source: boolean } | null>(null);
+  const sourceError = (message: string) => setError({ message, source: true });
   const [reviewError, setReviewError] = useState("");
   const [emptyApproved, setEmptyApproved] = useState(false);
   const working = useRef(false);
@@ -80,11 +81,11 @@ export default function MigrationDatabases({
   async function run(
     label: string,
     action: () => Promise<void>,
-    onFailure: (message: string) => void = setError,
+    onFailure: (message: string) => void = (message) => setError({ message, source: false }),
   ) {
     if (blocked || working.current) return;
     working.current = true;
-    setError("");
+    setError(null);
     setReviewError("");
     setBusy(label);
     try {
@@ -116,7 +117,7 @@ export default function MigrationDatabases({
     setSources([]);
     setEndpoint("");
     setNote("");
-    setError("");
+    setError(null);
     setManual(false);
   }
   async function openCatalog(id: string) {
@@ -156,13 +157,13 @@ export default function MigrationDatabases({
         );
         await browse();
       }
-    });
+    }, sourceError);
   }
   function manualSource() {
     void run("Loading source databases…", async () => {
       startOver();
       await browse();
-    });
+    }, sourceError);
   }
   async function importDump(
     snapshot: api.DatabaseDump,
@@ -246,9 +247,12 @@ export default function MigrationDatabases({
         selected.token,
         (p) => {
           if (!mounted.current) return;
-          if (p.phase === "transfer")
+          if (p.phase === "direct_connect") setBusy("Connecting the two servers…");
+          if (p.phase === "capture") setBusy("Taking a consistent source snapshot…");
+          if (p.phase === "direct_transfer") setBusy("Sending the snapshot directly to " + destination + "…");
+          if (p.phase === "direct_bytes")
             setBusy(
-              "Copying snapshot · " + (p.bytes / 1048576).toFixed(1) + " MiB",
+              "Sending snapshot to " + destination + " · " + (p.bytes / 1048576).toFixed(1) + " MiB",
             );
           if (p.phase === "source_verify")
             setBusy("Checking source rows and large objects…");
@@ -361,8 +365,7 @@ export default function MigrationDatabases({
                   searchPlaceholder="Search instances…"
                   options={sources.map((s) => ({ value: s.id, label: s.name }))}
                   onChange={(id) =>
-                    void run("Reading the database list…", () =>
-                      openCatalog(id),
+                    void run("Reading the database list…", () => openCatalog(id), sourceError,
                     )
                   }
                 />
@@ -770,10 +773,10 @@ export default function MigrationDatabases({
       {error && (
         <div role="alert" className="migration-notice">
           <strong>
-            {dump ? "Copy paused" : "Source database check stopped"}
+            {error.source ? "Source database check stopped" : "Database copy paused"}
           </strong>
-          <p>{error}</p>
-          {!dump && (
+          <p>{error.message}</p>
+          {error.source && (
             <Button
               className="button small"
               disabled={blocked}

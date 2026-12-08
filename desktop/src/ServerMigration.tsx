@@ -3,9 +3,14 @@ import {
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
+  CircleAlert,
+  CircleDashed,
   Database,
+  Download,
   Files,
   HardDrive,
+  LoaderCircle,
+  RefreshCw,
   Server,
 } from "lucide-react";
 import Button from "./Button";
@@ -24,13 +29,15 @@ import * as api from "./api";
 import type { Profile, Project, SavedServer, Service } from "./types";
 
 const folderPhases: Record<string, string> = {
+  direct_bytes: "Sent directly to the destination",
+  direct_connect: "Opening the SSH connection from source to destination",
+  direct_transfer: "Copying the project folder directly between servers",
   config_verify: "Checking the saved configuration on the destination",
   config_export: "Reading the source configuration",
   config_stage: "Sending the reviewed configuration",
   config_receipt: "Waiting for the destination configuration receipt",
   config_reconnect: "Reconnecting to check the saved configuration",
-  reconnect: "Reconnecting to the destination to restart the folder copy",
-  reconnect_source: "Reconnecting to the source to restart the folder copy",
+  reconnect: "Reconnecting to resume the folder upload",
   capture: "Capturing and verifying the project folder on the source VPS",
   scan: "Reading the project folder",
   verify: "Verifying the destination backup",
@@ -78,6 +85,102 @@ const tasks = [
 ] as const;
 type Task = "setup" | (typeof tasks)[number]["id"];
 
+const sides = ["source", "destination"] as const;
+type HelperActivity = "checking" | "installing";
+const readinessStates = {
+  pending: { label: "Awaiting check", Icon: CircleDashed },
+  checking: { label: "Checking…", Icon: LoaderCircle },
+  installing: { label: "Installing…", Icon: LoaderCircle },
+  ready: { label: "Ready", Icon: CheckCircle2 },
+  setup_required: { label: "Setup required", Icon: Download },
+  failed: { label: "Check failed", Icon: CircleAlert },
+};
+
+function ReadinessRow({
+  side,
+  name,
+  result,
+  activity,
+  disabled,
+  onCheck,
+}: {
+  side: api.MigratorSide;
+  name: string;
+  result?: api.MigratorStatus | string;
+  activity?: HelperActivity;
+  disabled: boolean;
+  onCheck: (install: boolean) => void;
+}) {
+  const state =
+    activity ??
+    (typeof result === "string" ? "failed" : (result?.state ?? "pending"));
+  const { label, Icon } = readinessStates[state];
+  const role = side === "source" ? "Source" : "Destination";
+  const [message, ...details] =
+    typeof result === "string" ? result.split(/\r?\n\s*\r?\n/) : [];
+  return (
+    <li className="readiness-row">
+      <div className="readiness-host">
+        <span className="readiness-host-icon" aria-hidden="true">
+          <Server size={17} />
+        </span>
+        <div>
+          <small>{role} server</small>
+          <strong>{name}</strong>
+        </div>
+      </div>
+      <span
+        className="readiness-status"
+        data-state={state}
+        role="status"
+        aria-atomic="true"
+      >
+        <Icon
+          size={13}
+          className={activity ? "spin" : undefined}
+          aria-hidden="true"
+        />
+        <span className="readiness-sr-only">
+          {role} server {name}.{" "}
+        </span>
+        {label}
+      </span>
+      {(state === "failed" || state === "setup_required") && (
+        <div className="readiness-followup">
+          {state === "failed" && (
+            <>
+              <p>{message || "The server check could not finish."}</p>
+              {details.length > 0 && (
+                <details>
+                  <summary>Technical details</summary>
+                  <pre>{details.join("\n\n")}</pre>
+                </details>
+              )}
+            </>
+          )}
+          <Button
+            className="button small"
+            disabled={disabled}
+            aria-label={
+              state === "failed"
+                ? `Retry check on ${name}`
+                : `Install helper on ${name}`
+            }
+            onClick={() => onCheck(state === "setup_required")}
+          >
+            {state === "failed" ? (
+              <RefreshCw size={13} />
+            ) : (
+              <Download size={13} />
+            )}
+            {state === "failed" ? "Retry check" : "Install helper"}
+          </Button>
+        </div>
+      )}
+    </li>
+  );
+}
+
 export default function ServerMigration({
   source,
   activeServer,
@@ -113,6 +216,7 @@ export default function ServerMigration({
   const [helpers, setHelpers] = useState<
     Partial<Record<api.MigratorSide, api.MigratorStatus | string>>
   >({});
+  const [helperActivity, setHelperActivity] = useState<{ side: api.MigratorSide; action: HelperActivity } | null>(null);
   const [receipt, setReceipt] = useState<api.MigrationReceipt | null>(null);
   const folder = receipt?.folder_copy;
   const [folderDetails, setFolderDetails] = useState("");
@@ -144,11 +248,12 @@ export default function ServerMigration({
     services?.[0]?.name ||
     "";
   const release = selected?.slots[selected.active_slot ?? ""]?.id;
-  const sides = ["source", "destination"] as const;
-  const ready = sides.every((side) => {
+  const readyCount = sides.filter((side) => {
     const status = helpers[side];
-    return typeof status === "object" && status.state === "ready";
-  });
+    return typeof status === "object" && status.state === "ready" && helperActivity?.side !== side;
+  }).length;
+  const ready = readyCount === sides.length;
+  const bothChecked = sides.every((side) => helpers[side] !== undefined);
   useEffect(() => {
     if (
       previousTask.current !== task &&
@@ -240,10 +345,10 @@ export default function ServerMigration({
     install = false,
   ) {
     if (!activeServer || !destination) return;
-    setBusy(install ? "Installing the GitHub release on the server…" : "Checking migrators…");
     const checked = { ...helpers };
     try {
       for (const side of check) {
+        setHelperActivity({ side, action: install ? "installing" : "checking" });
         let result: api.MigratorStatus | string;
         try {
           result = await api.migrationHelper(
@@ -267,7 +372,7 @@ export default function ServerMigration({
       )
         setTask("files");
     } finally {
-      setBusy("");
+      setHelperActivity(null);
     }
   }
 
@@ -292,10 +397,11 @@ export default function ServerMigration({
       setReceipt(
         await api.copyProjectFolder(selection, verifyOnly, (progress) => {
           phase = folderPhases[progress.phase] ?? progress.phase;
-          if (progress.phase === "transfer" || (progress.phase === "verify" && !verifyOnly))
+          const showBytes = progress.phase === "transfer" || progress.phase === "direct_bytes";
+          if (showBytes)
             bytes = progress.bytes;
-          setBusy(progress.phase === "transfer"
-            ? `${phase} · ${(progress.bytes / 1048576).toFixed(1)} MiB`
+          setBusy(showBytes
+            ? `${phase} · ${progress.bytes < 1048576 ? `${Math.ceil(progress.bytes / 1024)} KiB` : `${(progress.bytes / 1048576).toFixed(1)} MiB`}`
             : `${phase}…`);
         }),
       );
@@ -313,7 +419,7 @@ export default function ServerMigration({
         `Destination: ${destination.profile.name}`,
         `Action: ${verifyOnly ? "Verify folder backup" : "Copy project folder"}`,
         `Last phase: ${phase}`,
-        bytes === undefined ? "No folder transfer progress reported" : `Last reported transfer: ${bytes} bytes`,
+        ...(bytes === undefined ? [] : [`Last reported transfer: ${bytes} bytes`]),
         detail,
       ].join("\n"));
     } finally {
@@ -346,7 +452,7 @@ export default function ServerMigration({
     selected?.app_id || selected?.adoption?.source_name || selected?.id;
   const canPrepare = Boolean(activeServer && destination && selected && ready);
   const inSetup = task === "setup";
-  const changing = Boolean(busy);
+  const changing = Boolean(busy || helperActivity);
   async function prepareDatabaseFiles() {
     const appService = fileService;
     if (!release || !appService || !activeServer || !destination)
@@ -355,6 +461,7 @@ export default function ServerMigration({
       );
     if (
       receipt?.release === release &&
+      receipt.service === appService &&
       receipt.files.length > 0 &&
       receipt.project === project &&
       receipt.source === source.server_id &&
@@ -517,56 +624,34 @@ export default function ServerMigration({
           )}
           {destination && (
             <div className="migration-readiness">
-              <div>
-                <h3>Server readiness</h3>
-                <p>Check that each server has the migration helper.</p>
+              <div className="readiness-heading">
+                <div>
+                  <h3>Server readiness</h3>
+                  <p>Both servers need the migration helper to continue.</p>
+                </div>
+                <span className="readiness-count">{readyCount} of {sides.length} ready</span>
               </div>
-              <ul>
-                {sides.map((side) => {
-                  const host = side === "source" ? source : destination.profile;
-                  const value = helpers[side];
-                  const ok =
-                    typeof value === "object" && value.state === "ready";
-                  return (
-                    <li key={side}>
-                      <span>{host.name}</span>
-                      <strong className={ok ? "migration-ok" : ""}>
-                        {ok ? (
-                          <>
-                            <CheckCircle2 size={14} />
-                            Ready
-                          </>
-                        ) : typeof value === "string" ? (
-                          "Check failed"
-                        ) : value ? (
-                          "Setup required"
-                        ) : (
-                          "Awaiting check"
-                        )}
-                      </strong>
-                      {typeof value === "string" && <p role="alert">{value}</p>}
-                      {typeof value === "object" &&
-                        value.state === "setup_required" && (
-                          <Button
-                            className="button small"
-                            disabled={changing}
-                            onClick={() => void checkHelpers([side], true)}
-                          >
-                            Set up migrator on {host.name}
-                          </Button>
-                        )}
-                    </li>
-                  );
-                })}
+              <ul className="readiness-list">
+                {sides.map((side) => (
+                  <ReadinessRow
+                    key={side}
+                    side={side}
+                    name={side === "source" ? source.name : destination.profile.name}
+                    result={helpers[side]}
+                    activity={helperActivity?.side === side ? helperActivity.action : undefined}
+                    disabled={changing || !activeServer}
+                    onCheck={(install) => void checkHelpers([side], install)}
+                  />
+                ))}
               </ul>
               {ready && !project && <p>Choose a project above to continue.</p>}
               <div className="controls">
                 <Button
-                  className={ready ? "button small" : "button primary"}
+                  className={bothChecked ? "button small" : "button primary"}
                   disabled={changing || !activeServer}
                   onClick={() => void checkHelpers(sides)}
                 >
-                  {ready
+                  {bothChecked
                     ? "Recheck servers"
                     : scoped
                       ? "Check servers and continue"

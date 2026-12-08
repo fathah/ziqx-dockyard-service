@@ -312,14 +312,23 @@ assert (p/'firebase-admin.json').read_text()=='fixture secret' and (p/'haproxy.c
 assert (p/'haproxy.cfg').stat().st_mode & 0o777 == 0o644
 assert (p/'firebase-admin.json').stat().st_mode & 0o777 == 0o440
 """,root)
+        legacy = json.loads(command("new","db-folder-saved","old","new","site","another-service","release-a").stdout)
+        self.assertEqual(legacy["folder_copy"]["backup"], installed["backup"])
+        address = run("docker","inspect","--format","{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",dst).stdout.decode().strip()
         native = sp.run(["cargo","test","--locked","--manifest-path",str(ROOT/"desktop/src-tauri/Cargo.toml"),
                          "migration_prepare::folder::tests::pinned_folder_relay","--","--ignored","--exact"],
-                        env=dict(os.environ, DOCKYARD_TEST_MIGRATION_PEERS=json.dumps(peers)), capture_output=True,text=True,timeout=300)
+                        env=dict(os.environ, DOCKYARD_TEST_MIGRATION_PEERS=json.dumps(peers), DOCKYARD_TEST_DIRECT_DEST=address), capture_output=True,text=True,timeout=300)
         self.assertEqual(native.returncode,0,native.stdout+native.stderr)
         self.assertIn("1 passed", native.stdout)
         verified = json.loads(command("new", "db-folder-verify", *args, data=snapshot).stdout)
         self.assertTrue(verified["installed"])
+        # Verification must rehash the saved capture even after the running source changes.
+        run("docker", "exec", src, "touch", project+"/changed-after-copy")
+        saved = json.loads(command("new","db-folder-saved","old","new","site","another-service","release-a").stdout)
+        self.assertEqual(saved["folder_copy"]["backup"], installed["backup"])
+        self.assertIsNone(json.loads(command("new","db-folder-saved","old","new","different-project","web","release-a").stdout))
         run("docker", "exec", dst, "truncate", "-s", "3", installed["backup"]+"/uploads/nested/.hidden")
+        self.assertIn(b"MIGRATION_VERIFY_FAILED",command("new","db-folder-saved",*choice,"release-a",check=False).stderr)
         self.assertIn(b"MIGRATION_VERIFY_FAILED", command("new","db-folder-verify",*args,data=snapshot,check=False).stderr)
         run("docker", "exec", dst, "mv", project, "/docker/fixture-restored")
         # An external Compose reference can prevent a reviewed database setup.
@@ -349,7 +358,26 @@ assert (p/'firebase-admin.json').stat().st_mode & 0o777 == 0o440
         for role, (name, _, _) in hosts.items():
             run("docker", "exec", name, "pg_createcluster", "14", "migration", "-p", "55434", "--start", "--", "--locale=C")
             if role == "old":
-                script = "#!/bin/sh\nexit 1\n"  # Host PostgreSQL remains discoverable if Docker is unavailable.
+                # Project-scoped discovery only exposes host databases linked by its running services.
+                script = """#!/usr/bin/python3
+import json, sqlite3, sys
+from pathlib import Path
+cid = 'a' * 64
+cmd, *args = sys.argv[1:]
+if cmd == 'ps':
+    print(cid)
+elif cmd == 'inspect' and args[-1] == cid:
+    with sqlite3.connect('file:/var/lib/dockyard/state.db?mode=ro', uri=True) as db:
+        project = json.loads(db.execute("select data from projects where id='site'").fetchone()[0])
+    revision = project["slots"][project["active_slot"]]["compose_revision"]
+    print(json.dumps(dict(ID=cid, Name='/site-web', Image='fixture-web', NetworkMode='host',
+          Labels={'com.docker.compose.service':'web', 'com.docker.compose.project':'dy-old-site-blue',
+                  'com.docker.compose.project.working_dir':'/docker/site',
+                  'com.docker.compose.project.config_files':str(Path('/docker/site/compose') / (revision+'.yml'))},
+          Env=['DATABASE_URL=postgresql://localhost:55434/legacy_app'])))
+else:
+    raise SystemExit(1)
+"""
             else:
                 script = """#!/usr/bin/python3
 import json, os, sys
@@ -378,6 +406,12 @@ else:
         sql("old", "postgres", "CREATE DATABASE legacy_app")
         sql("old", "postgres", "CREATE DATABASE separate_db")
         sql("old", "legacy_app", "CREATE TABLE orders(id serial PRIMARY KEY); INSERT INTO orders VALUES (11),(22)")
+        # Cross many archive frames with non-compressible contents, preserving the two test rows.
+        sql("old", "legacy_app", """
+            ALTER TABLE orders ADD COLUMN payload bytea;
+            UPDATE orders SET payload = (SELECT decode(string_agg(md5(n::text), '' ORDER BY n), 'hex')
+                FROM generate_series(1, 131072) AS n) WHERE id=11
+        """)
         start = sql("old", "postgres", "SELECT pg_postmaster_start_time()")
         # The core cluster can be healthy while the default maintenance DB
         # refuses connections. Both discovery paths must bind the same row.
@@ -396,14 +430,19 @@ else:
             self.assertNotEqual(project_db["token"], selected["token"])
         finally:
             sql("old", "template1", "ALTER DATABASE postgres ALLOW_CONNECTIONS true")
+        address = run("docker", "inspect", "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", hosts["new"][0]).stdout.decode().strip()
         check = sp.run(["cargo", "test", "--locked", "--manifest-path", str(ROOT / "desktop/src-tauri/Cargo.toml"),
                         "migration_prepare::databases::tests::pinned_legacy_database_relay", "--", "--ignored", "--exact"],
-                        env=dict(os.environ, DOCKYARD_TEST_MIGRATION_PEERS=json.dumps(peers)),
+                        env=dict(os.environ, DOCKYARD_TEST_MIGRATION_PEERS=json.dumps(peers), DOCKYARD_TEST_DIRECT_DEST=address),
                         capture_output=True, text=True, timeout=300)
         self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
         self.assertIn("1 passed", check.stdout)
         for role, db in [("old","legacy_app"), ("new","project_db")]:
             self.assertEqual(sql(role, db, "SELECT id FROM orders ORDER BY id"), b"11\n22")
+        payload = "SELECT octet_length(payload), md5(payload) FROM orders WHERE id=11"
+        expected = sql("old", "legacy_app", payload)
+        self.assertTrue(expected.startswith(b"2097152|"))
+        self.assertEqual(sql("new", "project_db", payload), expected)
         sql("old", "legacy_app", "UPDATE orders SET id=33 WHERE id=11; INSERT INTO orders VALUES (44); SELECT setval('orders_id_seq',44)")
         sync = sp.run(["cargo", "test", "--locked", "--manifest-path", str(ROOT / "desktop/src-tauri/Cargo.toml"),
                        "migration_prepare::databases::tests::pinned_database_sync_and_browse", "--", "--ignored", "--exact"],

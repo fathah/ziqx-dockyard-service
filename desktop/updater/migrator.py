@@ -227,6 +227,120 @@ def capture_folder(argv, state, output):
                 stream.truncate()
 
 
+def folder_upload(mode, server, selection):
+    """Stage encrypted-in-transit SFTP bytes privately, then feed the pinned helper."""
+    import time
+
+    apply = mode == "db-folder-upload-apply"
+    if len(selection) != (8 if apply else 7) or selection[1] != server:
+        raise Blocked("MIGRATION_REQUEST_INVALID")
+    ticket = selection[6]
+    if not re.fullmatch(r"[a-f0-9]{32}", ticket) or (apply and not re.fullmatch(r"[a-f0-9]{64}", selection[7])):
+        raise Blocked("MIGRATION_REQUEST_INVALID")
+    state = Path(json.loads(POLICY.read_bytes())["state_dir"])
+    if not state.is_absolute() or ".." in state.parts:
+        raise Blocked("MIGRATION_HOST_UNSAFE")
+    trusted(state, directory=True)
+    directory = state / "migration-folder-uploads"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    if trusted(directory, directory=True).st_mode & 0o077:
+        raise Blocked("MIGRATION_HOST_UNSAFE")
+    path = directory / ticket
+    if not apply:
+        # A terminated desktop may leave an unfinished private file behind.
+        cutoff = time.time() - 86400
+        for entry in directory.iterdir():
+            if re.fullmatch(r"[a-f0-9]{32}", entry.name):
+                try:
+                    if entry.lstat().st_mtime < cutoff:
+                        entry.unlink(missing_ok=True)
+                except FileNotFoundError:
+                    pass
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        os.close(fd)
+        print(json.dumps(str(path)))
+        return
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as packet:
+        st = os.fstat(packet.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_uid or st.st_nlink != 1 or st.st_mode & 0o077:
+            raise Blocked("MIGRATION_HOST_UNSAFE")
+        path.unlink()
+        checksum = hashlib.sha256()
+        for chunk in iter(lambda: packet.read(1 << 20), b""):
+            checksum.update(chunk)
+        if checksum.hexdigest() != selection[7]:
+            raise Blocked("MIGRATION_FOLDER_UPLOAD_CHECKSUM")
+        packet.seek(0)
+        os.dup2(packet.fileno(), 0)
+
+
+def saved_folder(mode, path, server, key, selection):
+    """Rehash the selected saved capture on the destination using its original inventory."""
+    import subprocess
+
+    source, dest, project, service, release = selection[:5]
+    if dest != server or len(selection) != (6 if mode == "db-folder-confirm" else 5):
+        raise Blocked("MIGRATION_REQUEST_INVALID")
+    state = Path(json.loads(POLICY.read_bytes())["state_dir"])
+    if not state.is_absolute() or ".." in state.parts:
+        raise Blocked("MIGRATION_HOST_UNSAFE")
+    trusted(state, directory=True)
+    fields = ("source", "destination", "project", "release")
+    match = (source, dest, project, release)
+    token = hashlib.sha256(json.dumps(match).encode()).hexdigest()
+    record = state / (".folder-backup-" + token)
+    if mode == "db-folder-confirm":
+        head = json.loads(sys.stdin.buffer.readline(16384))
+    else:
+        # Older helpers (including the Terminal launcher) recorded installed copies here.
+        candidates = []
+        for item in [record, *state.glob(".project-folder-*")]:
+            if item != record and not re.fullmatch(r"\.project-folder-[0-9a-f]{64}", item.name):
+                continue
+            try:
+                st = trusted(item)
+            except FileNotFoundError:
+                continue
+            if st.st_mode & 0o077 or st.st_size > 16384:
+                raise Blocked("MIGRATION_HOST_UNSAFE")
+            data = json.loads(item.read_bytes())
+            if tuple(data.get(k) for k in fields) == match:
+                candidates.append((st.st_mtime_ns, item.name, data))
+        if not candidates:
+            print("null")
+            return
+        head = max(candidates, key=lambda item: item[:2])[2]
+    if tuple(head.get(k) for k in fields) != match:
+        raise Blocked("MIGRATION_IDENTITY")
+    digest = head["config_digest"]
+    if mode == "db-folder-confirm" and (head["service"] != service or digest != selection[5]):
+        raise Blocked("MIGRATION_IDENTITY")
+    base = [str(path), "-server", server, "-key", key, "-source", source, "-destination", dest,
+            "-project", project, "-service", head["service"], "-digest", digest, "-operation"]
+    def checked(argv, payload=None):
+        proc = subprocess.run(argv, input=payload, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if proc.returncode:
+            code = proc.stderr.strip()
+            raise Blocked(code.decode() if re.fullmatch(rb"[A-Z][A-Z0-9_]{1,95}", code) else "MIGRATION_VERIFY_FAILED")
+        return json.loads(proc.stdout)
+    verified = checked([*base, "db-folder-verify", "-release", release], json.dumps(head).encode())
+    if mode == "db-folder-confirm":
+        with tempfile.NamedTemporaryFile(dir=state, delete=False) as tmp:
+            try:
+                tmp.write(json.dumps(verified).encode())
+                tmp.flush()
+                os.fsync(tmp.fileno())
+                os.replace(tmp.name, record)
+            finally:
+                Path(tmp.name).unlink(missing_ok=True)
+        print(json.dumps(verified))
+    else:
+        cfg = (checked([*base, "verify"]) if digest != "folder" else
+               dict(source=source, destination=dest, project=project, service=head["service"],
+                    release=release, digest=digest, files=[]))
+        print(json.dumps(dict(**cfg, folder_copy=verified)))
+
+
 def main(args):
     mode, digest, server, key, pin, *selection = args
     if mode == "folder-compose":
@@ -260,7 +374,8 @@ def main(args):
     browse_ops["browse-cell"] = browse_ops["browse-rows"] + ["-row-version"]
     browse_ops.update({mode.replace("browse-", "browse-project-", 1): ["-project", *args] for mode, args in list(browse_ops.items())})
     browse_ops.update({"app-plan": ["-project"], "app-prepare": ["-project", "-approval"]})
-    if mode not in volume_ops | db_ops.keys() | browse_ops.keys() | {"check", "setup", "fingerprint", "export", "stage", "verify"} or not all(
+    upload_ops = {"db-folder-upload-start", "db-folder-upload-apply"}
+    if mode not in {"db-folder-confirm", "db-folder-saved"} | upload_ops | volume_ops | db_ops.keys() | browse_ops.keys() | {"check", "setup", "fingerprint", "export", "stage", "verify"} or not all(
         re.fullmatch(r"[0-9a-f]{64}", v) for v in (pin, digest)
     ):
         raise Blocked("MIGRATION_REQUEST_INVALID")
@@ -281,6 +396,15 @@ def main(args):
             print(json.dumps({"state": "setup_required", "server": server}))
             return
         raise Blocked("MIGRATION_HELPER_REQUIRED")
+    if mode in {"db-folder-confirm", "db-folder-saved"}:
+        saved_folder(mode, path, server, key, selection)
+        return
+    if mode in upload_ops:
+        folder_upload(mode, server, selection)
+        if mode == "db-folder-upload-start":
+            return
+        mode = "db-folder-stage"
+        selection = selection[:6]
     op = "ready" if mode in {"check", "setup"} else mode
     argv = [str(path), "-operation", op, "-server", server, "-key", key]
     if op != "ready":

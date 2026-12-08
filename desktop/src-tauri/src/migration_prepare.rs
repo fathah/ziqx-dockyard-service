@@ -168,7 +168,9 @@ fn error_message(code: &str) -> &'static str {
         "FOLDER_COMPOSE_IN_USE" => "This folder now belongs to a managed project or has containers. Recheck the project to continue.",
         "FOLDER_COMPOSE_DOCKER" => "Docker could not check for existing containers on the destination.",
         "FOLDER_COMPOSE_INVALID" => "Choose a UTF-8 Compose file of at most 64 KiB.",
-        "MIGRATION_FOLDER_MISSING" => "This version of the project folder has no verified backup on the destination. Choose Copy project folder.",
+        "MIGRATION_FOLDER_MISSING" => "The destination could not find the archive for this snapshot. An earlier folder copy may still exist.",
+        "MIGRATION_DIRECT_CONNECTION" => "The source VPS could not complete its direct SSH connection to the destination. Check that the source can reach the destination’s SSH port and has the OpenSSH client installed.",
+        "MIGRATION_DIRECT_AUTH" => "The destination rejected the direct SSH login from the source VPS.",
         "MIGRATION_MONGO_PROTECTED" => "This folder contains MongoDB database files. Copy the database with Copy MongoDB. A live data directory needs a database-aware backup.",
         "MIGRATION_FOLDER_INSTALL" => "The verified folder backup is on the destination. Check the Projects folder permissions and available storage before retrying.",
         "MIGRATION_DB_MONGO_SERVICE" | "MIGRATION_DB_MONGO_SELECTION" => "Select a running MongoDB service and application database belonging to this project.",
@@ -193,6 +195,7 @@ fn error_message(code: &str) -> &'static str {
         "PROJECT_BUSY" => "A Dockyard operation is running on the source project. Check Operations for its status.",
         "MIGRATION_SOURCE_CHANGED" => "The source changed while the migrator was reading it.",
         "MIGRATION_FOLDER_CAPTURE_CHANGED" => "Dockyard tried twice to capture the folder on the source VPS. Its files, metadata, or project configuration changed during both attempts. Pause writes to this folder while Dockyard captures it.",
+        "MIGRATION_FOLDER_UPLOAD_CHECKSUM" => "The destination archive checksum differs from the captured source. Dockyard stopped before opening the archive.",
         "MIGRATION_FOLDER_SOURCE_SPACE" => "The source VPS needs temporary disk space to capture the project folder. Free space on the filesystem containing the Dockyard state directory.",
         "MIGRATION_DRAFT_INVALID" | "MIGRATION_COMPOSE_INVALID" => "A saved Compose configuration or draft could not be read completely.",
         "MIGRATION_REFERENCE_MISSING" => "A required project-local Compose or environment file is missing.",
@@ -309,6 +312,10 @@ pub mod app_container;
 pub mod cutover;
 #[path = "migration_databases.rs"]
 pub mod databases;
+#[path = "migration_folder_upload.rs"]
+mod folder_upload;
+#[path = "migration_direct.rs"]
+mod direct;
 #[path = "migration_folder.rs"]
 mod folder;
 #[path = "migration_mongo.rs"]
@@ -401,7 +408,21 @@ fn open_remote(
         .filter(|_| mode == "setup")
         .map(|(commit, _)| commit.as_str());
     let fields = [mode, hash, &host.id, &host.key, &host.pin];
-    let mut command = format!("python3 -c '{}'", BOOTSTRAP.replace('\'', "'\\''"));
+    // Keep SSH exec requests small even as the bootstrap grows.
+    fn packed(script: &str) -> String {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use flate2::{write::ZlibEncoder, Compression};
+        let mut z = ZlibEncoder::new(Vec::new(), Compression::fast());
+        z.write_all(script.as_bytes()).expect("in-memory compression");
+        format!("exec(__import__(\"zlib\").decompress(__import__(\"base64\").b64decode(\"{}\")))", STANDARD.encode(z.finish().expect("in-memory compression")))
+    }
+    static HELPER: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| packed(BOOTSTRAP));
+    static DIRECT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| packed(include_str!("../../updater/direct_folder.py")));
+    let mut command = if matches!(mode, "db-folder-direct" | "db-snapshot-direct") {
+        format!("python3 -c '{}' '{}'", *DIRECT, *HELPER)
+    } else {
+        format!("python3 -c '{}'", *HELPER)
+    };
     for arg in fields
         .into_iter()
         .chain(setup_commit)
@@ -781,8 +802,29 @@ async fn prepare_project(
     let (from, to, lease) = hosts(&c, &server_account, destination_id).await?;
     native_task(&c, move || {
         lease.check()?;
-        let source = from.connect(&app)?;
         let mut dest = to.connect(&app)?;
+        if verify_only && on_progress.is_some() {
+            if let Some(updates) = &on_progress {
+                let _ = updates.send(mongo::Progress { phase: "verify", bytes: 0 });
+            }
+            let mut verification = stream::Stream::open(&dest, &to, "db-folder-saved",
+                &[&from.id, &to.id, &project, &service, &release], &lease)?;
+            verification.eof()?;
+            let saved = verification.collect(128 << 10)?;
+            drop(verification);
+            if let Some(mut saved) = serde_json::from_slice::<Option<serde_json::Value>>(&saved)
+                .map_err(|_| "Invalid saved folder verification response.")? {
+                let folder = serde_json::from_value(saved.as_object_mut().and_then(|obj| obj.remove("folder_copy"))
+                    .ok_or("Missing verified folder receipt.")?).map_err(|_| "Invalid verified folder receipt.")?;
+                let saved_service = saved["service"].as_str().filter(|s| protocol::service_name(s))
+                    .ok_or("Invalid saved folder service.")?;
+                let config = read_receipt(&serde_json::to_vec(&saved).map_err(|_| "Invalid saved configuration.")?,
+                    &[&from.id, &to.id, &project, saved_service], &release, true)?;
+                folder::validate_saved(&folder, &config)?;
+                return Ok(PreparationResult {configuration: config, folder_copy: Some(folder)});
+            }
+        }
+        let source = from.connect(&app)?;
         let selection = [from.id.as_str(), to.id.as_str(), project.as_str(), service.as_str()];
         for (connection, host) in [(&source, &from), (&dest, &to)] {
             if probe(connection, host, &lease)?.state != HelperState::Ready {
@@ -819,6 +861,11 @@ async fn prepare_project(
             native::authenticate_reason(&format!("Copy files for {project} to {}", to.name))?;
         }
 
+        if let Some(updates) = on_progress.as_ref().filter(|_| !verify_only) {
+            let copied = folder::direct((&source, &from), (&dest, &to), &expected, &lease, updates,
+                || native::direct_ssh_password(&app, &from.name, &to.name))?;
+            return Ok(PreparationResult {configuration: expected, folder_copy: Some(copied)});
+        }
         if !expected.files.is_empty() {
             ensure_configuration(
                 &mut dest, &to, &expected, &lease,
@@ -837,7 +884,7 @@ async fn prepare_project(
         lease.check()?;
         let folder_copy = if let Some(updates) = on_progress.as_ref() {
             Some(folder::transfer((&source, &from), (&dest, &to), &expected, &lease, updates, verify_only,
-                || to.connect(&app), || from.connect(&app))?)
+                || to.connect(&app))?)
         } else {None};
         Ok(PreparationResult{configuration:expected,folder_copy})
     }).await
