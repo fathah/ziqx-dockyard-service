@@ -27,6 +27,7 @@ export default function MigrationDatabases({
   selection,
   service,
   prepareFiles,
+  postgresService,
   projectName,
   source,
   destination,
@@ -37,6 +38,7 @@ export default function MigrationDatabases({
 }: {
   selection: api.DatabaseSelection;
   service: string;
+  postgresService?: string;
   prepareFiles: () => Promise<api.MigrationReceipt>;
   projectName: string;
   source: string;
@@ -47,7 +49,7 @@ export default function MigrationDatabases({
   openSettings: () => void;
 }) {
   const [manual, setManual] = useState(false);
-  const [sources, setSources] = useState<api.DatabaseEndpoint[]>([]);
+  const [sources, setSources] = useState<api.DatabaseEndpoint[] | null>(null);
   const [endpoint, setEndpoint] = useState("");
   const [catalog, setCatalog] = useState<api.DatabaseCatalog | null>(null);
   const [choice, setChoice] = useState<api.DatabaseChoice | null>(null);
@@ -114,7 +116,7 @@ export default function MigrationDatabases({
     setDumps(null);
     setChoice(null);
     setCatalog(null);
-    setSources([]);
+    setSources(null);
     setEndpoint("");
     setNote("");
     setError(null);
@@ -133,7 +135,7 @@ export default function MigrationDatabases({
     setChoice(null);
     setEndpoint("");
     setCatalog(null);
-    setSources([]);
+    setSources(null);
     const items = await api.inspectDatabases(selection, "sources");
     if (!mounted.current) return;
     setSources(items);
@@ -354,9 +356,13 @@ export default function MigrationDatabases({
 
           {manual && (
             <div className="migration-db-stage">
-              {note && <p role="status">{note}</p>}
-              {!busy && !sources.length && <p>No running PostgreSQL instance is linked to this project.</p>}
-              {sources.length > 1 && (
+              {!!sources?.length && note && <p role="status">{note}</p>}
+              {sources?.length === 0 && (
+                <p role="status">{postgresService
+                  ? `Services shows ${postgresService} running. The source migration helper could not verify that container for this project.`
+                  : "The source migrator found no PostgreSQL instance for this project."}</p>
+              )}
+              {sources && sources.length > 1 && (
                 <MigrationSearchSelect
                   label="Source instance"
                   value={endpoint}
@@ -378,7 +384,7 @@ export default function MigrationDatabases({
                 catalog && (
                   <MigrationSearchSelect
                     label={
-                      sources.length === 1
+                      sources?.length === 1
                         ? "Database on " + sources[0].name
                         : "Source database"
                     }
@@ -398,7 +404,7 @@ export default function MigrationDatabases({
                       const db = catalog.databases.find(
                         (d) => d.token === token,
                       );
-                      const ep = sources.find((s) => s.id === endpoint);
+                      const ep = sources?.find((s) => s.id === endpoint);
                       if (db && ep) {
                         setChoice({
                           endpoint,

@@ -299,7 +299,7 @@ fn direct_snapshot(
     source: &Session, from: &Host, dest: &Session, to: &Host, project: &str,
     endpoint: &str, database: &Database, lease: &terminal::Lease,
     progress: impl Fn(&'static str, u64),
-    password: impl FnOnce() -> Result<zeroize::Zeroizing<String>, String>,
+    password: impl FnOnce() -> Result<zeroize::Zeroizing<Vec<u8>>, String>,
 ) -> Result<Dump, String> {
     let args = [&*from.id, &*to.id, project, endpoint, &database.token, &hex::encode(database.name.as_bytes())];
     let dump: Dump = super::direct::run((source, from), (dest, to), "db-snapshot-direct",
@@ -365,7 +365,7 @@ pub async fn migration_database_dump(
             |phase, bytes| {
                 let _ = on_progress.send(Progress { phase, bytes });
             },
-            || native::direct_ssh_password(&app, &from.name, &to.name),
+            || super::direct::request_password("Copy database", &from, &to, &lease),
         )
     })
     .await
@@ -732,7 +732,7 @@ mod tests {
             host_sha256: String::new(), private_key: String::new(),
         }), ..to };
         let a = direct_snapshot(&src, &from, &dst, &to, s[2], &ep.id, db, &lease, |_, _| {},
-            || Ok(zeroize::Zeroizing::new("dockyard-fixture-only".into()))).unwrap();
+            || Ok(zeroize::Zeroizing::new(b"dockyard-fixture-only".to_vec()))).unwrap();
         assert_eq!(a.seal.contents.rows, 2);
         let saved = archives(&dst, &to, &s, &lease).unwrap();
         assert_eq!(saved[0].header.id, a.header.id);

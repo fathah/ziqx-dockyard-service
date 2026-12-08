@@ -37,7 +37,7 @@ pub(super) fn direct(
     config: &Receipt,
     lease: &terminal::Lease,
     updates: &Channel<Progress>,
-    password: impl FnOnce() -> Result<zeroize::Zeroizing<String>, String>,
+    password: impl FnOnce() -> Result<zeroize::Zeroizing<Vec<u8>>, String>,
 ) -> Result<FolderReceipt, String> {
     let args = [
         &*from.id,

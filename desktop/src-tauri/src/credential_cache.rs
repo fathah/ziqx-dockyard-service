@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use zeroize::Zeroizing;
 
 pub type Bytes = Zeroizing<Vec<u8>>;
+pub const ROOT_SERVICE: &str = "com.ziqx.dockyard.root-ssh.v1";
 pub const PRIMARY_SERVICE: &str = "com.ziqx.dockyard.enrollment.v1";
 pub const SERVERS_SERVICE: &str = "com.ziqx.dockyard.saved-servers.v1";
 
@@ -180,6 +181,31 @@ impl CredentialCache {
     pub fn root_override(&self, account: &str) -> Option<Option<Bytes>> {
         self.root_overrides.get(account).cloned()
     }
+    // The destination has already accepted this credential on the Mac's pinned SSH connection.
+    pub fn password_for_direct_copy(
+        &mut self,
+        db: &impl Keychain,
+        account: &str,
+    ) -> Result<Bytes, String> {
+        let session_password = self.root_override(account);
+        let needs_save = session_password.is_some();
+        let password = match session_password {
+            Some(value) => value,
+            None => self.read(db, ROOT_SERVICE, account)?,
+        }
+        .ok_or("The destination login changed. Retry the copy to sign in again.")?;
+        if password.is_empty()
+            || password.len() > 1024
+            || password.iter().any(|b| matches!(b, b'\r' | b'\n' | 0))
+        {
+            return Err("Invalid destination SSH password.".into());
+        }
+        if needs_save {
+            self.change(db, ROOT_SERVICE, account, Some(&password))?;
+            self.clear_root_override(account);
+        }
+        Ok(password)
+    }
     pub fn remember_root(&mut self, account: &str, value: Option<Bytes>) {
         self.root_overrides.insert(account.into(), value);
     }
@@ -338,6 +364,47 @@ mod tests {
         }
         assert_eq!(db.writes.get(), 0);
     }
+    #[test]
+    fn direct_copy_remembers_the_verified_destination_across_launches() {
+        let db = Fixture::default();
+        let mut cache = CredentialCache::default();
+        cache
+            .change(&db, ROOT_SERVICE, "source", Some(b"source"))
+            .unwrap();
+        cache
+            .change(&db, ROOT_SERVICE, "destination", Some(b"old"))
+            .unwrap();
+        cache.remember_root("destination", Some(Zeroizing::new(b"current".to_vec())));
+
+        db.deny_write.set(true);
+        assert!(cache.password_for_direct_copy(&db, "destination").is_err());
+        db.deny_write.set(false);
+        assert_eq!(
+            cache
+                .password_for_direct_copy(&db, "destination")
+                .unwrap()
+                .as_slice(),
+            b"current"
+        );
+        let writes = db.writes.get();
+        cache.clear();
+        assert_eq!(
+            cache
+                .password_for_direct_copy(&db, "destination")
+                .unwrap()
+                .as_slice(),
+            b"current"
+        );
+        assert_eq!(db.writes.get(), writes);
+        assert!(cache.password_for_direct_copy(&db, "other").is_err());
+
+        cache.remember_root("destination", None);
+        assert!(cache.password_for_direct_copy(&db, "destination").is_err());
+        cache.remember_root("destination", Some(Zeroizing::new(b"bad\ninput".to_vec())));
+        assert!(cache.password_for_direct_copy(&db, "destination").is_err());
+        assert_eq!(db.writes.get(), writes);
+    }
+
     #[test]
     fn ssh_overrides_are_ephemeral_and_never_mark_a_password_saved() {
         let db = Fixture::default();

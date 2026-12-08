@@ -31,7 +31,7 @@ pub fn with_prompt<T>(task: impl FnOnce() -> T) -> T {
 }
 
 use zeroize::Zeroizing;
-use crate::credential_cache::{CredentialCache, PRIMARY_SERVICE as SERVICE};
+use crate::credential_cache::{CredentialCache, PRIMARY_SERVICE as SERVICE, ROOT_SERVICE};
 use crate::mac_keychain::MacKeychain;
 const ACCOUNT: &str = "primary";
 static CREDENTIALS: std::sync::OnceLock<std::sync::Mutex<CredentialCache>> = std::sync::OnceLock::new();
@@ -173,12 +173,6 @@ pub fn jev_key(app: &tauri::AppHandle) -> Result<Zeroizing<String>, String> {
     secure_prompt(app, "Save Jev API key", "Paste your TypeSafe API key. Dockyard stores it in this Mac’s Keychain for use across your projects and servers.".into(), "TypeSafe API key", "Save key", None).map(|(value, _)| value).map_err(|e| if e == "Connection cancelled" { "Key entry cancelled.".into() } else { e })
 }
 
-pub fn direct_ssh_password(app: &tauri::AppHandle, source: &str, destination: &str) -> Result<Zeroizing<String>, String> {
-    secure_prompt(app, "Sign in for server-to-server copy",
-        format!("Enter the root SSH password for {destination}. Dockyard sends it to {source} for this direct SSH connection to the verified destination."),
-        "Destination root password", "Connect", None).map(|(password, _)| password)
-}
-
 #[allow(deprecated)]
 fn secure_prompt(
     app: &tauri::AppHandle,
@@ -241,7 +235,10 @@ fn secure_prompt(
 }
 
 // Separate from enrollment: scoped to the pinned endpoint, never synchronized to iCloud.
-const ROOT_SERVICE: &str = "com.ziqx.dockyard.root-ssh.v1";
+pub fn direct_ssh_password(identity: &crate::protocol::SshIdentity) -> Result<Zeroizing<Vec<u8>>, String> {
+    let account = crate::terminal::account(&identity.server_ip, identity.port, &identity.host_sha256);
+    credentials()?.password_for_direct_copy(&MacKeychain, &account)
+}
 pub fn terminal_load(account: &str) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
     let mut values = credentials()?;
     if let Some(value) = values.root_override(account) { return Ok(value); }

@@ -86,7 +86,7 @@ export type MigrationVolume = {
   name: string; targets: string[]; reason: string | null; token: string | null;
 };
 export type VolumeProgress = {
-  phase: "scan" | "transfer" | "source_verify" | "destination_verify"; bytes: number;
+  phase: "scan" | "capture" | "direct_connect" | "direct_transfer" | "direct_bytes" | "source_verify" | "destination_verify"; bytes: number;
 };
 export type VolumeReceipt = {
   source: string; destination: string; project: string; service: string; release: string;

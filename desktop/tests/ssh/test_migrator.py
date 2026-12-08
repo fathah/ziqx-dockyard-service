@@ -221,9 +221,10 @@ server.serve_forever()
                     "import sys; from pathlib import Path; Path('/fixture/docker').write_bytes(sys.stdin.buffer.read())", data=adapter)
                 run("docker", "exec", name, "/fixture/docker", "provision")
                 self.assertEqual(json.loads(command(role, "check").stdout)["state"], "ready")
+            address = run("docker", "inspect", "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", hosts["new"][0]).stdout.decode().strip()
             volume_check = sp.run(["cargo", "test", "--locked", "--manifest-path", str(ROOT / "desktop/src-tauri/Cargo.toml"),
-                                   "migration_prepare::volumes::tests::pinned_volume_relay", "--", "--ignored", "--exact"],
-                                  env=dict(os.environ, DOCKYARD_TEST_MIGRATION_PEERS=json.dumps(native_peers)),
+                                   "migration_prepare::volumes::tests::pinned_direct_volume_copy", "--", "--ignored", "--exact"],
+                                  env=dict(os.environ, DOCKYARD_TEST_MIGRATION_PEERS=json.dumps(native_peers), DOCKYARD_TEST_DIRECT_DEST=address),
                                   capture_output=True, text=True, timeout=300)
             self.assertEqual(volume_check.returncode, 0, volume_check.stdout + volume_check.stderr)
             self.assertIn("1 passed", volume_check.stdout)
@@ -364,8 +365,12 @@ import json, sqlite3, sys
 from pathlib import Path
 cid = 'a' * 64
 cmd, *args = sys.argv[1:]
-if cmd == 'ps':
+if cmd == 'ps' or cmd == 'compose' and 'ps' in args:
     print(cid)
+elif cmd == 'inspect' and args[-1] == cid and '--format' not in args:
+    labels = {'com.docker.compose.project':'dy-old-site-blue', 'com.docker.compose.service':'web',
+              'io.ziqx.dockyard.server':'old', 'io.ziqx.dockyard.project':'site'}
+    print(json.dumps([{'Id':cid, 'Config':{'Labels':labels}, 'State':{'Running':True}}]))
 elif cmd == 'inspect' and args[-1] == cid:
     with sqlite3.connect('file:/var/lib/dockyard/state.db?mode=ro', uri=True) as db:
         project = json.loads(db.execute("select data from projects where id='site'").fetchone()[0])

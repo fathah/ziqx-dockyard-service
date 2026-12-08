@@ -330,6 +330,7 @@ pub mod volumes;
 fn interrupted(host: &Host, mode: &str, step: &str, reason: impl std::fmt::Display) -> String {
     let advice = match mode {
         "stage" | "verify" => "Dockyard could not confirm the destination configuration. Check its SSH connection and retry. Dockyard will verify any saved configuration first.",
+        "volume-direct" => "Choose Verify existing volume to check whether the destination finished saving the copy.",
         "check" | "setup" => "Check server readiness again. If setup is still required, retry the helper installation.",
         _ => "Check the migrator and verify the operation again.",
     };
@@ -418,7 +419,7 @@ fn open_remote(
     }
     static HELPER: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| packed(BOOTSTRAP));
     static DIRECT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| packed(include_str!("../../updater/direct_folder.py")));
-    let mut command = if matches!(mode, "db-folder-direct" | "db-snapshot-direct") {
+    let mut command = if matches!(mode, "db-folder-direct" | "db-snapshot-direct" | "volume-direct") {
         format!("python3 -c '{}' '{}'", *DIRECT, *HELPER)
     } else {
         format!("python3 -c '{}'", *HELPER)
@@ -843,7 +844,7 @@ async fn prepare_project(
         let mut args = selection.to_vec();
         args.push(&expected.digest);
         if !verify_only {
-            let description = if whole { format!("Copy the entire project folder for {project} from {} to {} ({})? This includes hidden files and credentials. An existing project folder is preserved. Docker volumes have a separate copy step.", from.name,to.name,to.identity()?.server_ip) } else {format!(
+            let description = if whole { format!("Copy the entire project folder for {project} from {} to {} ({})? This includes hidden files and credentials. An existing project folder is preserved. Docker volumes have a separate copy step.\n\n{}", from.name,to.name,to.identity()?.server_ip, direct::password_notice(&from, &to)) } else {format!(
                 "Copy {} configuration files for {project} / {service} from {} to {} ({}). {}",
                 expected.files.len(), from.id, to.id, to.identity()?.server_ip,
                 "The copy includes shared project environments and any saved draft. Traffic stays on the source."
@@ -863,7 +864,7 @@ async fn prepare_project(
 
         if let Some(updates) = on_progress.as_ref().filter(|_| !verify_only) {
             let copied = folder::direct((&source, &from), (&dest, &to), &expected, &lease, updates,
-                || native::direct_ssh_password(&app, &from.name, &to.name))?;
+                || native::direct_ssh_password(to.identity()?))?;
             return Ok(PreparationResult {configuration: expected, folder_copy: Some(copied)});
         }
         if !expected.files.is_empty() {

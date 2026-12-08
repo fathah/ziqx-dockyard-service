@@ -1,5 +1,5 @@
-// Relay only framed archive bytes over the two pinned SSH channels. The webview
-// receives inventory, counters and verified receipts.
+// The source streams the archive to the destination. Desktop handles inventory,
+// progress, and read-only checks of a previously staged volume.
 use super::{hex_digest, hosts, remote, stream::Stream, Host};
 use crate::{native, native_task, protocol, terminal, Control};
 use serde::{Deserialize, Serialize};
@@ -113,6 +113,20 @@ struct Snapshot {
     bytes: u64,
     entries: u64,
 }
+impl Snapshot {
+    fn validate(&self, choice: &Choice, token: &str, name: &str) -> Result<(), String> {
+        if &self.choice != choice
+            || self.token != token
+            || self.name != name
+            || !hex_digest(&self.digest)
+            || !hex_digest(&self.witness)
+            || self.entries == 0
+        {
+            return Err("The source fingerprint does not match the selected volume.".into());
+        }
+        Ok(())
+    }
+}
 #[derive(Deserialize, Serialize)]
 pub struct VolumeReceipt {
     #[serde(flatten)]
@@ -125,95 +139,80 @@ pub struct Progress {
     bytes: u64,
 }
 
-struct Peer<'a>(&'a Session, &'a Host);
+type Peer<'a> = (&'a Session, &'a Host);
 
-fn relay(
+fn copy_direct(
     from: Peer,
     to: Peer,
     choice: &Choice,
     token: &str,
     name: &str,
-    copy: bool,
+    lease: &terminal::Lease,
+    progress: impl Fn(&'static str, u64),
+    password: impl FnOnce() -> Result<zeroize::Zeroizing<Vec<u8>>, String>,
+) -> Result<VolumeReceipt, String> {
+    let mut args = choice.args();
+    args.extend([token, name]);
+    let receipt: VolumeReceipt =
+        super::direct::run(from, to, "volume-direct", &args, lease, progress, password)?;
+    receipt.snapshot.validate(choice, token, name)?;
+    validate_staged(&receipt)?;
+    Ok(receipt)
+}
+
+fn validate_staged(receipt: &VolumeReceipt) -> Result<(), String> {
+    if receipt
+        .staged
+        .strip_prefix("dockyard-stage-")
+        .is_some_and(|n| n.len() == 32 && n.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Ok(());
+    }
+    Err("The destination returned an invalid staged volume name.".into())
+}
+
+fn verify_existing(
+    from: Peer,
+    to: Peer,
+    choice: &Choice,
+    token: &str,
+    name: &str,
     lease: &terminal::Lease,
     progress: impl Fn(&'static str, u64),
 ) -> Result<VolumeReceipt, String> {
     let mut args = choice.args();
     args.push(token);
-    progress("scan", 0);
-    let mut source = Stream::open(
-        from.0,
-        from.1,
-        if copy { "volume-export" } else { "volume-scan" },
-        &args,
-        lease,
-    )?;
-    source.eof()?;
-    let header = source.line()?;
-    let snap: Snapshot =
-        serde_json::from_slice(&header).map_err(|_| "Invalid source volume fingerprint.")?;
-    if snap.choice != *choice
-        || snap.token != token
-        || snap.name != name
-        || !hex_digest(&snap.digest)
-        || !hex_digest(&snap.witness)
-        || snap.entries == 0
-    {
-        return Err("The source fingerprint does not match the selected volume.".into());
-    }
-    let mut dest = Stream::open(
-        to.0,
-        to.1,
-        if copy {
-            "volume-stage"
-        } else {
-            "volume-verify"
-        },
-        &args,
-        lease,
-    )?;
-    dest.write(&header)?;
-    let mut sent = 0;
-    if copy {
-        progress("transfer", 0);
-        sent = source.copy_frames(&mut dest, |_| {}, |bytes| progress("transfer", bytes))?;
-        progress("source_verify", sent);
-        let mut seal = [0; 64];
-        source.exact(&mut seal)?;
+    let scan = || -> Result<_, String> {
+        let mut source = Stream::open(from.0, from.1, "volume-scan", &args, lease)?;
+        source.eof()?;
+        let header = source.line()?;
         source.end()?;
-        dest.write(&seal)?;
-    } else {
-        source.end()?
-    }
+        let snapshot: Snapshot =
+            serde_json::from_slice(&header).map_err(|_| "Invalid source volume fingerprint.")?;
+        snapshot.validate(choice, token, name)?;
+        Ok((header, snapshot))
+    };
+    progress("scan", 0);
+    let (header, snapshot) = scan()?;
+    progress("destination_verify", 0);
+    let mut dest = Stream::open(to.0, to.1, "volume-verify", &args, lease)?;
+    dest.write(&header)?;
     dest.eof()?;
-    progress("destination_verify", sent);
-    let res: VolumeReceipt =
+    let receipt: VolumeReceipt =
         serde_json::from_slice(&dest.line()?).map_err(|_| "Invalid destination volume receipt.")?;
     dest.end()?;
-    if res.snapshot != snap
-        || !res
-            .staged
-            .strip_prefix("dockyard-stage-")
-            .is_some_and(|n| n.len() == 32 && n.bytes().all(|b| b.is_ascii_hexdigit()))
-    {
+    validate_staged(&receipt)?;
+    if receipt.snapshot != snapshot {
         return Err("The destination volume did not match the selected source.".into());
     }
-    if !copy {
-        drop(source);
-        progress("source_verify", sent);
-        let mut current = Stream::open(from.0, from.1, "volume-scan", &args, lease)?;
-        current.eof()?;
-        let observed: Snapshot = serde_json::from_slice(&current.line()?)
-            .map_err(|_| "Invalid source volume fingerprint.")?;
-        current.end()?;
-        if observed != snap {
-            return Err(
-                "Source files changed during verification. Inspect the volume and copy again."
-                    .into(),
-            );
-        }
+    progress("source_verify", 0);
+    if scan()?.1 != snapshot {
+        return Err(
+            "Source files changed during verification. Inspect the volume and copy again.".into(),
+        );
     }
     lease.check()?;
-    Ok(res)
+    Ok(receipt)
 }
 
 #[tauri::command]
@@ -252,23 +251,33 @@ pub async fn migration_volume_copy(
             .iter()
             .find(|v| v.token.as_deref() == Some(&token) && v.reason.is_none())
             .ok_or("Volume ownership changed. Inspect again.")?;
-        if !verify_only {
-            native::authenticate_reason(&format!(
-                "Copy volume {} from {} to a detached volume on {}",
-                item.name, from.id, to.id
-            ))?;
+        let progress = |phase, bytes| {
+            let _ = on_progress.send(Progress { phase, bytes });
+        };
+        if verify_only {
+            return verify_existing(
+                (&source, &from),
+                (&dest, &to),
+                &choice,
+                &token,
+                &item.name,
+                &lease,
+                progress,
+            );
         }
-        relay(
-            Peer(&source, &from),
-            Peer(&dest, &to),
+        native::authenticate_reason(&format!(
+            "Copy volume {} directly from {} to a detached volume on {}",
+            item.name, from.name, to.name
+        ))?;
+        copy_direct(
+            (&source, &from),
+            (&dest, &to),
             &choice,
             &token,
             &item.name,
-            !verify_only,
             &lease,
-            |phase, bytes| {
-                let _ = on_progress.send(Progress { phase, bytes });
-            },
+            progress,
+            || super::direct::request_password("Copy Docker volume", &from, &to, &lease),
         )
     })
     .await
@@ -279,9 +288,18 @@ mod tests {
     use super::*;
     #[test]
     #[ignore = "run via desktop/tests/ssh/test_migrator.py"]
-    fn pinned_volume_relay() {
+    fn pinned_direct_volume_copy() {
         let (source, from) = super::super::tests::fixture_connection("old");
         let (dest, to) = super::super::tests::fixture_connection("new");
+        let to = Host {
+            ssh: Some(protocol::SshIdentity {
+                server_ip: std::env::var("DOCKYARD_TEST_DIRECT_DEST").unwrap(),
+                port: 22,
+                host_sha256: String::new(),
+                private_key: String::new(),
+            }),
+            ..to
+        };
         let lease = terminal::Lease {
             generation: Default::default(),
             expected: 0,
@@ -296,21 +314,56 @@ mod tests {
         let plan = inventory(&source, &from, &choice, &lease).unwrap();
         let item = &plan.volumes[0];
         let token = item.token.as_deref().unwrap();
-        let check = |copy: bool| {
-            relay(
-                Peer(&source, &from),
-                Peer(&dest, &to),
+        let phases = std::cell::RefCell::new(Vec::new());
+        let sent = std::cell::Cell::new(0);
+        let copied = copy_direct(
+            (&source, &from),
+            (&dest, &to),
+            &choice,
+            token,
+            &item.name,
+            &lease,
+            |phase, bytes| {
+                if phase == "direct_transfer" {
+                    // Losing the Mac's SSH connection to the destination must
+                    // not interrupt an archive flowing between the servers.
+                    dest.disconnect(None, "fixture", None).unwrap();
+                }
+                if phase == "direct_bytes" {
+                    assert!(bytes >= sent.get());
+                    sent.set(bytes);
+                } else {
+                    phases.borrow_mut().push(phase);
+                }
+            },
+            || Ok(zeroize::Zeroizing::new("dockyard-fixture-only".into())),
+        )
+        .unwrap();
+        assert_eq!(copied.snapshot.bytes, 16 << 20);
+        assert!(sent.get() >= copied.snapshot.bytes);
+        assert_eq!(
+            phases.into_inner(),
+            [
+                "direct_connect",
+                "capture",
+                "direct_transfer",
+                "source_verify",
+                "destination_verify"
+            ]
+        );
+        let (dest, _) = super::super::tests::fixture_connection("new");
+        let check = || {
+            verify_existing(
+                (&source, &from),
+                (&dest, &to),
                 &choice,
                 token,
                 &item.name,
-                copy,
                 &lease,
                 |_, _| {},
             )
         };
-        let copied = check(true).unwrap();
-        assert_eq!(copied.snapshot.bytes, 16 << 20);
-        assert_eq!(check(false).unwrap().staged, copied.staged);
+        assert_eq!(check().unwrap().staged, copied.staged);
         let mut ch = dest.channel_session().unwrap();
         ch.exec(&format!(
             "truncate -s 7 /fixture-data/volume-fixture/{}/contents/test.bin",
@@ -321,7 +374,7 @@ mod tests {
         std::io::copy(&mut ch, &mut std::io::sink()).unwrap();
         ch.wait_close().unwrap();
         assert_eq!(ch.exit_status().unwrap(), 0);
-        assert!(check(false)
+        assert!(check()
             .err()
             .unwrap()
             .contains("differs from the source fingerprint"));

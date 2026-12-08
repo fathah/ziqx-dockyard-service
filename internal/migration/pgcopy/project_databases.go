@@ -8,8 +8,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/ziqx/ziqx-dockyard-service/internal/config"
+	"github.com/ziqx/ziqx-dockyard-service/internal/model"
+	"github.com/ziqx/ziqx-dockyard-service/internal/process"
 	dy "github.com/ziqx/ziqx-dockyard-service/internal/runtime"
 )
 
@@ -20,27 +23,34 @@ type projectDatabases struct {
 
 // A folder name alone does not establish ownership. Resolve the active release
 // or the observed Compose files, then match Docker's actual container labels.
-func (h Host) browseTarget(project string) (projectTarget, error) {
+func (h Host) projectContainers(ctx context.Context, project string, containers []container) ([]container, error) {
 	if !config.ID.MatchString(project) {
-		return projectTarget{}, fail("PROJECT")
+		return nil, fail("PROJECT")
 	}
 	projects, err := h.Store.Projects()
 	if err != nil {
-		return projectTarget{}, err
+		return nil, err
 	}
 	for _, p := range projects {
 		if p.ID != project {
 			continue
 		}
 		if !p.NativeCompose() {
-			return projectTarget{}, fail("PROJECT")
+			return nil, fail("PROJECT")
+		}
+		if _, active := p.Current(); p.State == "running" && active {
+			return h.runningProjectContainers(ctx, p, containers)
 		}
 		dir := dy.ProjectWorkingDirectory(h.Config, p)
-		return h.projectTarget(Header{Selection: Selection{Project: project}, ProjectIdentity: ProjectIdentity{Folder: filepath.Base(dir), ComposeFile: "compose.yml", App: p.AppID, Environment: p.Environment}})
+		target, err := h.projectTarget(Header{Selection: Selection{Project: project}, ProjectIdentity: ProjectIdentity{Folder: filepath.Base(dir), ComposeFile: "compose.yml", App: p.AppID, Environment: p.Environment}})
+		if err != nil {
+			return nil, err
+		}
+		return h.ownedContainers(target, containers)
 	}
 	inventory, err := h.Store.Inventory()
 	if err != nil {
-		return projectTarget{}, err
+		return nil, err
 	}
 	for _, p := range inventory.Projects {
 		if p.ID != project || p.Managed || !p.Present || !config.ID.MatchString(p.Name) {
@@ -49,25 +59,52 @@ func (h Host) browseTarget(project string) (projectTarget, error) {
 		t := projectTarget{dir: filepath.Join(h.Config.ProjectsRoot, p.Name)}
 		for _, file := range p.ComposeFiles {
 			if filepath.Base(file) != file || file == "." || file == ".." {
-				return t, fail("PROJECT")
+				return nil, fail("PROJECT")
 			}
 			t.files = append(t.files, filepath.Join(t.dir, file))
 		}
-		return t, nil
+		return h.ownedContainers(t, containers)
 	}
-	return projectTarget{}, fail("PROJECT")
+	return nil, fail("PROJECT")
+}
+
+// Use the same live service inventory as the Services API. A dependency can
+// keep running with an older Compose config_files label after an app update.
+func (h Host) runningProjectContainers(ctx context.Context, p model.Project, containers []container) ([]container, error) {
+	docker := dy.Docker{Store: h.Store, Config: h.Config, Runner: process.Exec{
+		Timeout: 30 * time.Second, Limit: 8 << 20, DockerConfig: h.Config.DockerConfig,
+	}}
+	services, err := docker.ServiceRuntime(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	ids := map[string]bool{}
+	for _, service := range services {
+		for _, c := range service.Containers {
+			ids[c.ID] = true
+		}
+	}
+	var owned []container
+	for _, c := range containers {
+		if ids[c.ID] {
+			delete(ids, c.ID)
+			if !strings.EqualFold(c.Labels["com.docker.compose.oneoff"], "true") {
+				owned = append(owned, c)
+			}
+		}
+	}
+	if len(ids) != 0 {
+		return nil, fail("IDENTITY")
+	}
+	return owned, nil
 }
 
 func (h Host) ForProject(ctx context.Context, project string) (Host, error) {
-	target, err := h.browseTarget(project)
-	if err != nil {
-		return h, err
-	}
 	containers, err := h.containers(ctx)
 	if err != nil {
 		return h, err
 	}
-	owned, err := h.ownedContainers(target, containers)
+	owned, err := h.projectContainers(ctx, project, containers)
 	if err != nil {
 		return h, err
 	}

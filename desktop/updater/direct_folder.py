@@ -180,18 +180,29 @@ def transfer(bootstrap, sha, source, source_key, source_pin, selection, peer):
         print(json.dumps(verified),flush=True)
 
 
-def database_snapshot(bootstrap, sha, source, source_key, source_pin, selection, peer):
+def framed_snapshot(mode, bootstrap, sha, source, source_key, source_pin, selection, peer):
     import hashlib
 
-    src, dst, project, endpoint, token, name_hex = selection
+    src, dst, project = selection[:3]
     if src != source or src == dst:
         raise ValueError("MIGRATION_IDENTITY")
-    name = bytes.fromhex(name_hex).decode()
+    volume = mode == "volume-direct"
+    expected = dict(source=src, destination=dst, project=project)
+    if volume:
+        service, release, token, name = selection[3:]
+        expected.update(service=service, release=release, token=token, name=name)
+        export_op, stage_op = "volume-export", "volume-stage"
+        invalid, changed = "MIGRATION_VERIFY_FAILED", "MIGRATION_VOLUME_IDENTITY"
+    else:
+        endpoint, token, name_hex = selection[3:]
+        expected.update(endpoint=endpoint, token=token, database=bytes.fromhex(name_hex).decode())
+        export_op, stage_op = "db-export", "db-stage"
+        invalid, changed = "MIGRATION_DB_VERIFY", "MIGRATION_DB_SELECTION"
     helper = ["python3", "-c", bootstrap]
-    args = [src, dst, project, endpoint, token]
-    export_cmd = [*helper, "db-export", sha, src, source_key, source_pin, *args]
+    args = selection[:-1]
+    export_cmd = [*helper, export_op, sha, src, source_key, source_pin, *args]
     with connection(peer) as ssh, tempfile.TemporaryFile() as src_errors, tempfile.TemporaryFile() as dst_errors:
-        stage_cmd = ssh([*helper, "db-stage", sha, dst, peer["key"], peer["pin"], *args])
+        stage_cmd = ssh([*helper, stage_op, sha, dst, peer["key"], peer["pin"], *args])
         phase("capture")
         with sp.Popen(export_cmd, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=src_errors) as export:
             def incomplete():
@@ -205,21 +216,22 @@ def database_snapshot(bootstrap, sha, source, source_key, source_pin, selection,
                 if not data:
                     incomplete()
                 if len(data) > 16384 or not data.endswith(b"\n"):
-                    raise ValueError("MIGRATION_DB_VERIFY")
+                    raise ValueError(invalid)
                 return data
 
             try:
                 header = line()
                 head = json.loads(header)
-                if [head.get(k) for k in ("source", "destination", "project", "endpoint", "token", "database")] != [*args, name]:
-                    raise ValueError("MIGRATION_DB_SELECTION")
+                if not isinstance(head, dict) or any(head.get(k) != v for k, v in expected.items()):
+                    raise ValueError(changed)
+                expected_receipt = dict(head)
                 with sp.Popen(stage_cmd, stdin=sp.PIPE, stdout=sp.PIPE, stderr=dst_errors) as stage:
                     wire_complete = False
                     try:
                         with stage.stdin as wire:
                             wire.write(header)
                             phase("direct_transfer")
-                            digest = hashlib.sha256()
+                            archive_hash = None if volume else hashlib.sha256()
                             sent = 0
                             updated = time.monotonic()
                             while True:
@@ -228,7 +240,7 @@ def database_snapshot(bootstrap, sha, source, source_key, source_pin, selection,
                                     incomplete()
                                 n = int.from_bytes(size, "big")
                                 if n > 65536:
-                                    raise ValueError("MIGRATION_DB_VERIFY")
+                                    raise ValueError(invalid)
                                 body = export.stdout.read(n)
                                 if len(body) != n:
                                     incomplete()
@@ -236,17 +248,33 @@ def database_snapshot(bootstrap, sha, source, source_key, source_pin, selection,
                                 if n == 0:
                                     break
                                 wire.write(body)
-                                digest.update(body)
+                                if archive_hash is not None:
+                                    archive_hash.update(body)
                                 sent += n
                                 if time.monotonic() - updated >= 1:
                                     phase(f"sent {sent}")
                                     updated = time.monotonic()
                             phase(f"sent {sent}")
                             phase("source_verify")
-                            footer = line()
-                            seal = json.loads(footer)
-                            if export.stdout.read(1) or export.wait() or seal.get("bytes") != sent or seal.get("sha256") != digest.hexdigest():
-                                raise ValueError("MIGRATION_DB_VERIFY")
+                            if volume:
+                                # The volume helper emits the header's SHA-256 only
+                                # after rechecking source ownership and file contents.
+                                footer = export.stdout.read(64)
+                                if len(footer) != 64:
+                                    incomplete()
+                                if footer != hashlib.sha256(header[:-1]).hexdigest().encode():
+                                    raise ValueError(invalid)
+                            else:
+                                footer = line()
+                                seal = json.loads(footer)
+                                if seal.get("bytes") != sent or seal.get("sha256") != archive_hash.hexdigest():
+                                    raise ValueError(invalid)
+                                expected_receipt.update(seal)
+                            if export.stdout.read(1):
+                                raise ValueError(invalid)
+                            if export.wait():
+                                src_errors.seek(0)
+                                fail_status(src_errors.read(4096))
                             phase("destination_verify")
                             wire.write(footer)
                         wire_complete = True
@@ -256,11 +284,16 @@ def database_snapshot(bootstrap, sha, source, source_key, source_pin, selection,
                     if stage.wait():
                         dst_errors.seek(0)
                         fail_status(dst_errors.read(4096))
-                    if not receipt.endswith(b"\n") or len(receipt) > 16384:
-                        raise ValueError("MIGRATION_DB_VERIFY")
+                    if not wire_complete or not receipt.endswith(b"\n") or len(receipt) > 16384:
+                        raise ValueError(invalid)
                     saved = json.loads(receipt)
-                    if not wire_complete or saved != {**head, **seal}:
-                        raise ValueError("MIGRATION_DB_VERIFY")
+                    if volume:
+                        staged = saved.get("staged") if isinstance(saved, dict) else None
+                        if not isinstance(staged, str) or not re.fullmatch(r"dockyard-stage-[0-9a-f]{32}", staged):
+                            raise ValueError(invalid)
+                        expected_receipt["staged"] = staged
+                    if saved != expected_receipt:
+                        raise ValueError(invalid)
                     print(json.dumps(saved), flush=True)
             finally:
                 if export.poll() is None:
@@ -272,7 +305,11 @@ if __name__ == '__main__':
     try:
         bootstrap, mode, sha, source, key, pin, *selection = sys.argv[1:]
         peer = json.loads(sys.stdin.buffer.readline(8192))
-        operation = {"db-folder-direct": transfer, "db-snapshot-direct": database_snapshot}[mode]
-        operation(bootstrap,sha,source,key,pin,selection,peer)
+        if mode == "db-folder-direct":
+            transfer(bootstrap, sha, source, key, pin, selection, peer)
+        elif mode in {"db-snapshot-direct", "volume-direct"}:
+            framed_snapshot(mode, bootstrap, sha, source, key, pin, selection, peer)
+        else:
+            raise ValueError("MIGRATION_REQUEST_INVALID")
     except (OSError, ValueError, KeyError, TypeError) as exc:
         sys.exit(str(exc) if re.fullmatch('[A-Z][A-Z0-9_]{1,95}',str(exc)) else 'MIGRATION_DIRECT_CONNECTION')

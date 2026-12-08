@@ -80,7 +80,10 @@ export default function MigrationVolumes({
             (p) => {
               const messages = {
                 scan: `Reading source volume ${v.name}…`,
-                transfer: `Copying ${v.name} · ${size(p.bytes)} transferred`,
+                capture: `Reading source volume ${v.name}…`,
+                direct_connect: `Connecting the source server to ${destination}…`,
+                direct_transfer: `Sending ${v.name} directly to ${destination}…`,
+                direct_bytes: `${size(p.bytes)} sent directly to ${destination}`,
                 source_verify: `Rechecking ${v.name} for source changes…`,
                 destination_verify: `Verifying ${v.name} on ${destination}…`,
               };
@@ -151,8 +154,7 @@ export default function MigrationVolumes({
       )}
       {eligible.length > 0 && (
         <p>
-          Eligible volumes are copied to detached storage on {destination}.
-          Files that change after verification need another copy.
+          The source server copies files directly to a detached volume on {destination}.
         </p>
       )}
       {volumes?.map((v) => {

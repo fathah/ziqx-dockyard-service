@@ -846,6 +846,7 @@ export default function ServerMigration({
                 />
               ) : (
                 <MigrationDatabases
+                  postgresService={services?.find((s) => isPostgresImage(s.image) && s.containers?.length)?.name}
                   key={JSON.stringify([
                     activeServer,
                     destination.id,

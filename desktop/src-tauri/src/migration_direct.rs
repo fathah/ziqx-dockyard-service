@@ -3,6 +3,28 @@ use crate::terminal;
 use serde::de::DeserializeOwned;
 use ssh2::Session;
 
+pub(super) fn password_notice(from: &Host, to: &Host) -> String {
+    format!("If SSH needs a password, Dockyard saves the verified root password for {} in this Mac’s Keychain and sends it to {} to connect to {}.", to.name, from.name, to.name)
+}
+
+pub(super) fn request_password(
+    title: &str,
+    from: &Host,
+    to: &Host,
+    lease: &terminal::Lease,
+) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
+    let approved = crate::native::with_prompt(|| rfd::MessageDialog::new()
+        .set_title(title)
+        .set_description(password_notice(from, to))
+        .set_buttons(rfd::MessageButtons::OkCancel)
+        .show());
+    if approved != rfd::MessageDialogResult::Ok {
+        return Err("Copy cancelled.".into());
+    }
+    lease.check()?;
+    crate::native::direct_ssh_password(to.identity()?)
+}
+
 pub(super) fn run<T: DeserializeOwned>(
     (src, from): (&Session, &Host),
     (dst, to): (&Session, &Host),
@@ -10,7 +32,7 @@ pub(super) fn run<T: DeserializeOwned>(
     args: &[&str],
     lease: &terminal::Lease,
     progress: impl Fn(&'static str, u64),
-    password: impl FnOnce() -> Result<zeroize::Zeroizing<String>, String>,
+    password: impl FnOnce() -> Result<zeroize::Zeroizing<Vec<u8>>, String>,
 ) -> Result<T, String> {
     use base64::{engine::general_purpose::STANDARD, Engine};
     let identity = to.identity()?;
@@ -32,11 +54,8 @@ pub(super) fn run<T: DeserializeOwned>(
                 let ask = prompt
                     .take()
                     .ok_or("Unexpected second destination login request.")?;
-                let login = ask()?;
-                if login.is_empty() || login.len() > 1024 || login.contains(['\r', '\n', '\0']) {
-                    return Err("Invalid destination SSH password.".into());
-                }
-                let mut input = zeroize::Zeroizing::new(login.as_bytes().to_vec());
+                lease.check()?;
+                let mut input = ask()?;
                 input.push(b'\n');
                 stream.write(&input)?;
             }

@@ -49,7 +49,7 @@ func TestRegisteredDestinationPinsCompose(t *testing.T) {
 	if err = os.WriteFile(file, body, 0600); err != nil {
 		t.Fatal(err)
 	}
-	p := model.Project{ID: "site", Mode: "compose", AppID: "app", Environment: "production", Active: "blue", Slots: map[string]model.Release{"blue": {Compose: rev, Environment: env}}}
+	p := model.Project{ID: "site", Mode: "compose", State: "running", AppID: "app", Environment: "production", Active: "blue", Slots: map[string]model.Release{"blue": {Compose: rev, Environment: env}}}
 	raw, _ := json.Marshal(p)
 	if _, err = db.DB.Exec("INSERT INTO projects(id,data) VALUES(?,?)", p.ID, raw); err != nil {
 		t.Fatal(err)
@@ -71,7 +71,13 @@ func TestRegisteredDestinationPinsCompose(t *testing.T) {
 	add("d", "dy-new-site-blue", "site", filepath.Join(work, "other-compose.yml"))
 	folder := t.TempDir()
 	h.Config.DockerBinary = filepath.Join(folder, "docker")
-	script := "#!/bin/sh\ncase $1 in\nps) echo '" + strings.Join(ids, " ") + "' ;;\ninspect) cat <<'DATA'\n"
+	// Compose reports the surviving dependency by ID. Its creation-time
+	// config label still points at a previous revision.
+	live, _ := json.Marshal([]any{map[string]any{
+		"Id": ids[3], "State": map[string]bool{"Running": true},
+		"Config": map[string]any{"Labels": containers[3].Labels},
+	}})
+	script := "#!/bin/sh\ncase $1 in\ncompose) echo '" + ids[3] + "' ;;\nps) echo '" + strings.Join(ids, " ") + "' ;;\ninspect) if [ \"$4\" != --format ]; then echo '" + string(live) + "'; exit; fi\ncat <<'DATA'\n"
 	for _, c := range containers {
 		raw, _ := json.Marshal(c)
 		script += string(raw) + "\n"
@@ -90,8 +96,12 @@ func TestRegisteredDestinationPinsCompose(t *testing.T) {
 		t.Fatal(err)
 	}
 	instances, err := scoped.Instances(context.Background())
-	if err != nil || len(instances) != 1 || instances[0].ID != "docker-"+ids[0] {
+	if err != nil || len(instances) != 1 || instances[0].ID != "docker-"+ids[3] {
 		t.Fatal("project browser included unrelated database", err)
+	}
+	sources, err := h.Sources(context.Background(), Selection{"new", "old", p.ID})
+	if err != nil || len(sources) != 1 || sources[0].ID != "docker-"+ids[3] {
+		t.Fatalf("migration missed the running dependency: %+v, %v", sources, err)
 	}
 	if _, err = scoped.instance(context.Background(), "docker-"+ids[1]); err == nil {
 		t.Fatal("a direct request could browse a different stack")
