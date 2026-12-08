@@ -31,6 +31,7 @@ const folderPhases: Record<string, string> = {
   config_reconnect: "Reconnecting to check the saved configuration",
   reconnect: "Reconnecting to the destination to restart the folder copy",
   reconnect_source: "Reconnecting to the source to restart the folder copy",
+  capture: "Capturing and verifying the project folder on the source VPS",
   scan: "Reading the project folder",
   verify: "Verifying the destination backup",
   transfer: "Copying the project folder",

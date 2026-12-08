@@ -123,7 +123,7 @@ fn transfer_once(
     let progress = |phase, bytes| {
         let _ = updates.send(Progress { phase, bytes });
     };
-    progress("scan", 0);
+    progress(if verify_only { "scan" } else { "capture" }, 0);
     let mut source = Stream::open_checked(
         src,
         from,

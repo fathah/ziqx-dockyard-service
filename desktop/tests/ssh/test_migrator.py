@@ -252,6 +252,41 @@ os.symlink('uploads/nested/.hidden', p/'relative-link')
         config_args = (*choice, cfg["digest"])
         command("new", "stage", *config_args, data=command("old", "export", *config_args).stdout)
         args = (*choice, cfg["release"], cfg["digest"])
+        # Hold the reader after the first protocol line and change a source file.
+        # The old direct export fails deterministically while its output pipe is full.
+        # The bootstrap must already hold a sealed archive when it exposes this line.
+        race = """
+import json, subprocess, sys
+from pathlib import Path
+old, argv = json.load(sys.stdin)
+marker = Path('/docker/site/uploads/capture-window.txt')
+marker.write_bytes(b'before delivery')
+with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0) as export:
+    header = export.stdout.readline()
+    assert header and json.loads(header)['project'] == 'site'
+    marker.write_bytes(b'after delivery')
+    body, errors = export.communicate(timeout=90)
+    if old:
+        assert export.returncode and errors.strip() == b'MIGRATION_SOURCE_CHANGED', errors
+    else:
+        assert export.returncode == 0, errors
+        sys.stdout.buffer.write(header + body)
+"""
+        digest = peers["old"]["migrator_sha256"]
+        direct = ["/usr/local/lib/dockyard-migrators/" + digest,
+                  "-operation", "db-folder-export", "-server", "old", "-key", "control-01"]
+        for flag, value in zip(("-source", "-destination", "-project", "-service", "-release", "-digest"), args):
+            direct.extend([flag, value])
+        run("docker", "exec", "-i", src, "python3", "-c", race, data=json.dumps([True, direct]).encode())
+        wrapped = ["python3", "-c", SCRIPT, "db-folder-export", digest, "old", "control-01", peers["old"]["tls_pin"], *args]
+        sealed = run("docker", "exec", "-i", src, "python3", "-c", race, data=json.dumps([False, wrapped]).encode()).stdout
+        staged = command("new", "db-folder-stage", *args, data=sealed, check=False)
+        self.assertEqual(staged.returncode, 0, staged.stderr)
+        frozen = json.loads(staged.stdout)
+        self.assertEqual(run("docker", "exec", dst, "cat", frozen["backup"] + "/uploads/capture-window.txt").stdout,
+                         b"before delivery")
+        self.assertEqual(run("docker", "exec", src, "cat", project + "/uploads/capture-window.txt").stdout,
+                         b"after delivery")
         packet = command("old", "db-folder-export", *args).stdout
         snapshot = command("old", "db-folder-scan", *args).stdout
         self.assertNotEqual(command("new", "db-folder-stage", *args, data=packet[:len(packet)//2], check=False).returncode, 0)

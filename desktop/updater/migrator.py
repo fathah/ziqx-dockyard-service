@@ -1,4 +1,5 @@
 """Pin and run the migrator independently of the Dockyard daemon."""
+import errno
 import hashlib
 import json
 import os
@@ -188,6 +189,44 @@ def edit_folder_compose(config, folder, filename, expected, stream):
         os.close(lock)
 
 
+def capture_folder(argv, state, output):
+    """Finish the release helper's integrity checks locally before starting SSH delivery."""
+    import shutil
+    import subprocess
+
+    with tempfile.TemporaryFile(dir=state) as archive, tempfile.TemporaryFile(dir=state) as diagnostic:
+        for attempt in range(2):
+            with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=diagnostic) as child:
+                try:
+                    with child.stdout as stream:
+                        while chunk := stream.read(1 << 20):
+                            fs = os.fstatvfs(archive.fileno())
+                            reserve = max(256 << 20, fs.f_blocks * fs.f_frsize // 20)
+                            if fs.f_bavail * fs.f_frsize < reserve + len(chunk):
+                                raise Blocked("MIGRATION_FOLDER_SOURCE_SPACE")
+                            archive.write(chunk)
+                    archive.flush()
+                except BaseException:
+                    child.terminate()
+                    raise
+                status = child.wait()
+            if status == 0:
+                archive.seek(0)
+                shutil.copyfileobj(archive, output, length=1 << 20)
+                return
+
+            diagnostic.seek(0)
+            code = diagnostic.read(256).strip()
+            if code != b"MIGRATION_SOURCE_CHANGED":
+                raise Blocked(code.decode("ascii") if re.fullmatch(rb"[A-Z][A-Z0-9_]{1,95}", code)
+                              else "MIGRATION_UNAVAILABLE")
+            if attempt == 1:
+                raise Blocked("MIGRATION_FOLDER_CAPTURE_CHANGED")
+            for stream in (archive, diagnostic):
+                stream.seek(0)
+                stream.truncate()
+
+
 def main(args):
     mode, digest, server, key, pin, *selection = args
     if mode == "folder-compose":
@@ -260,6 +299,19 @@ def main(args):
             raise Blocked("MIGRATION_REQUEST_INVALID")
         for flag, value in zip(flags, selection):
             argv.extend([flag, value])
+    if mode == "db-folder-export":
+        cfg = json.loads(POLICY.read_bytes())
+        state = Path(cfg["state_dir"])
+        if not state.is_absolute() or ".." in state.parts or state.is_relative_to(Path(cfg["projects_root"])):
+            raise Blocked("MIGRATION_HOST_UNSAFE")
+        trusted(state, directory=True)
+        try:
+            capture_folder(argv, state, sys.stdout.buffer)
+        except OSError as exc:
+            if exc.errno in (errno.ENOSPC, errno.EDQUOT):
+                raise Blocked("MIGRATION_FOLDER_SOURCE_SPACE")
+            raise
+        return
     os.execv(path, argv)
 
 
