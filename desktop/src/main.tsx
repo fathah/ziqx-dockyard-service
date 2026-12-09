@@ -1,6 +1,7 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
-import { Toaster } from "react-hot-toast";
+import toast, { ToastBar, Toaster } from "react-hot-toast";
+import { X } from "lucide-react";
 import App from "./App";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
@@ -35,6 +36,19 @@ createRoot(document.getElementById("root")!).render(
           iconTheme: { primary: "#f6c9c4", secondary: "#6b2424" },
         },
       }}
-    />
+    >
+      {t => (
+        <div className="dockyard-toast" onClick={() => toast.dismiss(t.id)}>
+          <ToastBar toast={t} position={t.position ?? "bottom-right"}>
+            {({ icon, message }) => <>
+              {icon}{message}
+              <button type="button" aria-label="Dismiss notification" className="toast-dismiss">
+                <X size={15} aria-hidden="true" />
+              </button>
+            </>}
+          </ToastBar>
+        </div>
+      )}
+    </Toaster>
   </React.StrictMode>,
 );

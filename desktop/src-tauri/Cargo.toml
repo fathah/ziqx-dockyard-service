@@ -1,6 +1,6 @@
 [package]
 name = "dockyard-desktop"
-version = "0.1.46"
+version = "0.1.48"
 edition = "2021"
 rust-version = "1.88"
 
@@ -32,6 +32,7 @@ rcgen = { version = "0.14", features = ["zeroize"] }
 ssh-key = { version = "0.6", features = ["ed25519", "getrandom", "rand_core"] }
 time = "0.3"
 cocoa = "0.26"
+object_store = { version = "0.12", default-features = false, features = ["aws"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3"

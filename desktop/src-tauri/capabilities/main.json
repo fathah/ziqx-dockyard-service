@@ -26,6 +26,9 @@
     "allow-migration-database-inspect",
     "allow-migration-database-detect",
     "allow-jev-settings",
+    "allow-r2-settings",
+    "allow-test-r2-connection",
+    "allow-database-backup",
     "allow-migration-database-dump",
     "allow-migration-database-restore",
     "allow-migration-mongo-catalog",
@@ -78,6 +81,8 @@
     "allow-resolve-pending",
     "allow-read-env",
     "allow-save-draft",
+    "allow-project-names",
+    "allow-project-remove",
     "allow-project-logo-read",
     "allow-project-logo-save"
   ]

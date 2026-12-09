@@ -169,6 +169,12 @@ pub fn cloudflare_token(app: &tauri::AppHandle) -> Result<Zeroizing<String>, Str
     secure_prompt(app, "Connect Cloudflare", "Paste a user API token with Zone Read and DNS Edit permissions for the domains you want to manage. Saved only in this Mac’s Keychain.".into(), "Cloudflare API token", "Connect", None).map(|(value, _)| value)
 }
 
+pub fn r2_secret(app: &tauri::AppHandle) -> Result<Zeroizing<String>, String> {
+    secure_prompt(app, "Save R2 secret access key", "Enter the secret access key for your backup bucket. Dockyard saves it in this Mac’s Keychain.".into(), "Secret access key", "Save credentials", None)
+        .map(|(value, _)| value)
+        .map_err(|e| if e == "Connection cancelled" { "Key entry cancelled.".into() } else { e })
+}
+
 pub fn jev_key(app: &tauri::AppHandle) -> Result<Zeroizing<String>, String> {
     secure_prompt(app, "Save Jev API key", "Paste your TypeSafe API key. Dockyard stores it in this Mac’s Keychain for use across your projects and servers.".into(), "TypeSafe API key", "Save key", None).map(|(value, _)| value).map_err(|e| if e == "Connection cancelled" { "Key entry cancelled.".into() } else { e })
 }

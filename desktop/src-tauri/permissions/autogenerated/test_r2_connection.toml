@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-test-r2-connection"
+description = "Enables the test_r2_connection command without any pre-configured scope."
+commands.allow = ["test_r2_connection"]
+
+[[permission]]
+identifier = "deny-test-r2-connection"
+description = "Denies the test_r2_connection command without any pre-configured scope."
+commands.deny = ["test_r2_connection"]

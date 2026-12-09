@@ -10,6 +10,9 @@ import "./ProjectLogo.css";
 export const ProjectLogoScope = createContext("preview");
 const cache = new Map<string, string | null>();
 const listeners = new Set<() => void>();
+export function clearCachedLogo(scope: string, project: string) {
+  cache.delete(JSON.stringify([scope, project]));
+}
 let dbPromise: Promise<IDBDatabase> | undefined;
 function database() {
   return (dbPromise ??= new Promise((resolve, reject) => {

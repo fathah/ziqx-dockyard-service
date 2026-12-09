@@ -1,6 +1,8 @@
 fn main() {
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
+            "project_names",
+            "project_remove",
             "project_logo_read",
             "project_logo_save",
             "session_info",
@@ -22,6 +24,9 @@ fn main() {
             "migration_database_inspect",
             "migration_database_detect",
             "jev_settings",
+            "r2_settings",
+            "test_r2_connection",
+            "database_backup",
             "migration_database_dump",
             "migration_database_restore",
             "migration_mongo_catalog",

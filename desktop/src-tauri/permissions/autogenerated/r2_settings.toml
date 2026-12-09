@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-r2-settings"
+description = "Enables the r2_settings command without any pre-configured scope."
+commands.allow = ["r2_settings"]
+
+[[permission]]
+identifier = "deny-r2-settings"
+description = "Denies the r2_settings command without any pre-configured scope."
+commands.deny = ["r2_settings"]

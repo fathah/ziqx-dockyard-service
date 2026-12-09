@@ -909,8 +909,13 @@ pub fn tunnel(ssh: &SshIdentity) -> Result<Tunnel, String> {
     let ssh = Arc::new(ssh.clone());
     std::thread::spawn(move || {
         while !stopping.load(Ordering::SeqCst) {
+            // Leave excess clients in the listener backlog until a forwarder is available.
+            if count.load(Ordering::SeqCst) >= 4 {
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            }
             match listener.accept() {
-                Ok((tcp, _)) if count.load(Ordering::SeqCst) < 4 => {
+                Ok((tcp, _)) => {
                     count.fetch_add(1, Ordering::SeqCst);
                     let count = count.clone();
                     let stop = stopping.clone();
@@ -965,7 +970,7 @@ fn forward(mut tcp: TcpStream, ssh: &SshIdentity, stop: &AtomicBool) -> Result<(
                     moved = true
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-                _ => {}
+                _ => return Ok(()),
             }
         }
         if local_eof && to_remote.is_empty() && !eof_sent && channel.send_eof().is_ok() {
@@ -1493,8 +1498,10 @@ CADDY
         assert_ne!(shell.exit_status().unwrap(), 0);
         assert!(!output.contains("uid="));
         let t = tunnel(ssh).unwrap();
-        for _ in 0..2 {
-            let mut tcp = TcpStream::connect(t.origin.strip_prefix("https://").unwrap()).unwrap();
+        // Keep all four SSH forwarders occupied when two more API clients connect.
+        let clients: Vec<_> = (0..6).map(|_| TcpStream::connect(t.origin.strip_prefix("https://").unwrap()).unwrap()).collect();
+        std::thread::sleep(Duration::from_millis(150));
+        for mut tcp in clients {
             tcp.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
             tcp.write_all(b"GET /fixture HTTP/1.1\r\nHost: localhost\r\n\r\n")
                 .unwrap();

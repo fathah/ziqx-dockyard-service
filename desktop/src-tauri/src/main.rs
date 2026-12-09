@@ -8,9 +8,11 @@ mod mac_keychain;
 mod domain_https;
 mod migration;
 mod jev;
+mod r2;
 mod migration_prepare;
 mod native;
 mod project_logos;
+mod project_management;
 mod protocol;
 mod providers;
 mod servers;
@@ -171,6 +173,7 @@ struct Control {
     native_gate: Arc<Mutex<()>>,
     server_gate: Arc<Mutex<()>>,
     provider_gate: Arc<Mutex<()>>,
+    backup_gate: Arc<Mutex<()>>,
     setup: Arc<Mutex<Option<server_setup::Review>>>,
     away: Arc<SyncMutex<AwayTimer>>,
     terminal_open_gate: Arc<Mutex<()>>,
@@ -192,6 +195,7 @@ impl Control {
             native_gate: Arc::new(Mutex::new(())),
             server_gate: Arc::new(Mutex::new(())),
             provider_gate: Arc::new(Mutex::new(())),
+            backup_gate: Arc::new(Mutex::new(())),
             setup: Arc::new(Mutex::new(None)),
             away: Arc::new(SyncMutex::new(AwayTimer::default())),
             terminal_open_gate: Default::default(),
@@ -325,6 +329,8 @@ fn client(e: &Enrollment) -> Result<(reqwest::Client, Zeroizing<Vec<u8>>), Strin
         .https_only(true)
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
+        .pool_idle_timeout(Duration::from_secs(10))
+        .pool_max_idle_per_host(1)
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(30))
         .retry(reqwest::retry::never())
@@ -1721,6 +1727,8 @@ fn main() {
         }))
         .manage(control.clone())
         .invoke_handler(tauri::generate_handler![
+            project_management::project_names,
+            project_management::project_remove,
             project_logos::project_logo_read,
             project_logos::project_logo_save,
             session_info,
@@ -1742,6 +1750,9 @@ fn main() {
             migration_prepare::databases::migration_database_inspect,
             migration_prepare::databases::sources::migration_database_detect,
             jev::jev_settings,
+            r2::r2_settings,
+            r2::test_r2_connection,
+            migration_prepare::databases::database_backup,
             migration_prepare::databases::migration_database_dump,
             migration_prepare::databases::migration_database_restore,
             migration_prepare::mongo::migration_mongo_catalog,

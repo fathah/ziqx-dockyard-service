@@ -17,9 +17,10 @@ type Table struct {
 	OID    uint32 `json:"oid"`
 }
 type Column struct {
-	Name string `json:"name"`
-	Type string `json:"type"`
-	Key  bool   `json:"key"`
+	Name    string `json:"name"`
+	Type    string `json:"type"`
+	Key     bool   `json:"key"`
+	Foreign bool   `json:"foreign,omitempty"`
 }
 type Cell struct {
 	Value   *string `json:"value"`
@@ -167,7 +168,8 @@ SELECT 'END';`, oid)
 	}
 
 	// Bind the resolved name again at execution. Never accept an identifier or SQL from the browser.
-	if err = p.send(fmt.Sprintf(`SELECT coalesce(json_agg(json_build_object('name',a.attname,'type',format_type(a.atttypid,a.atttypmod),'key',EXISTS(SELECT FROM pg_index ix WHERE ix.indrelid=a.attrelid AND ix.indisprimary AND a.attnum=ANY((ix.indkey::smallint[])[0:ix.indnkeyatts-1]))) ORDER BY a.attnum),'[]') FROM pg_attribute a WHERE a.attrelid=%d AND a.attnum>0 AND NOT a.attisdropped;`, oid)); err != nil {
+	if err = p.send(fmt.Sprintf(`SELECT coalesce(json_agg(json_build_object('name',a.attname,'type',format_type(a.atttypid,a.atttypmod),'key',EXISTS(SELECT FROM pg_index ix WHERE ix.indrelid=a.attrelid AND ix.indisprimary AND a.attnum=ANY((ix.indkey::smallint[])[0:ix.indnkeyatts-1])),
+'foreign',EXISTS(SELECT FROM pg_constraint fk WHERE fk.conrelid=a.attrelid AND fk.contype='f' AND a.attnum=ANY(fk.conkey))) ORDER BY a.attnum),'[]') FROM pg_attribute a WHERE a.attrelid=%d AND a.attnum>0 AND NOT a.attisdropped;`, oid)); err != nil {
 		return table, nil, err
 	}
 	line, err = p.line()

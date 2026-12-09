@@ -518,6 +518,69 @@ pub async fn database_browse(
     .await
 }
 
+#[tauri::command]
+pub async fn database_backup(
+    app: AppHandle,
+    c: State<'_, Control>,
+    server_account: String,
+    project: String,
+    endpoint: String,
+    token: String,
+    destination: crate::r2::Destination,
+    on_progress: tauri::ipc::Channel<u64>,
+) -> Result<String, String> {
+    if !protocol::id(&project) || !valid_endpoint(&endpoint) || !hex_digest(&token) {
+        return Err("Select a project database before backing up.".into());
+    }
+    let gate = c
+        .backup_gate
+        .clone()
+        .try_lock_owned()
+        .map_err(|_| "A database backup is already running.")?;
+    let (host, _, lease) = super::active_host(&c, &server_account).await?;
+    crate::blocking_task(move || {
+        let _gate = gate;
+        lease.check()?;
+        let store = crate::r2::store(&destination)?;
+        let ssh = host.connect(&app)?;
+        let mut dump = Stream::open(
+            &ssh,
+            &host,
+            "browse-project-backup",
+            &[&project, &endpoint, &token],
+            &lease,
+        )?;
+        dump.eof()?;
+        let name: String = parse(&dump.line_limit(512)?)?;
+        let now = time::OffsetDateTime::now_utc();
+        let file = format!(
+            "{}-{:02}{:02}{:02}Z-{}.dump",
+            now.date(),
+            now.hour(),
+            now.minute(),
+            now.second(),
+            uuid::Uuid::new_v4()
+        );
+        let object =
+            object_store::path::Path::from_iter(["dockyard", &host.id, &project, &name, &file]);
+        crate::r2::upload(
+            &store,
+            &object,
+            |buf| {
+                let count = dump.read(buf)?;
+                if count == 0 { dump.finish()?; }
+                Ok(count)
+            },
+            || lease.check(),
+            |bytes| {
+                let _ = on_progress.send(bytes);
+            },
+        )?;
+        Ok(format!("r2://{}/{}", destination.bucket, object))
+    })
+    .await
+}
+
 #[derive(Deserialize, Serialize)]
 pub struct Checkpoint {
     state: String,

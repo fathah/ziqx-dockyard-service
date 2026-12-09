@@ -1,3 +1,4 @@
+import { invalidateDomainCatalog } from "./domainCatalogCache";
 import { useEffect, useRef, useState } from "react";
 import { Fingerprint, ShieldCheck } from "lucide-react";
 import Button from "./Button";
@@ -263,6 +264,7 @@ export default function RouteSetup({
           input: dns,
           expected: dnsReview.review_sha256,
         });
+        invalidateDomainCatalog();
         if (sequence.current !== current) return;
         setDNSDone(`${dnsReview.name} → ${dnsReview.server_ip}`);
       }

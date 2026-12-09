@@ -144,8 +144,19 @@ export function syncDatabase(selection: DatabaseSelection, dump: string, target:
   onProgress.onmessage = report;
   return invoke<DatabaseSync>("migration_database_sync", { ...selection, dump, endpoint: target.id, cluster: target.cluster_id, database, onProgress });
 }
+export type R2Destination = { account_id: string; bucket: string };
+export const r2Settings = (action: "status" | "save" | "remove", destination?: R2Destination, accessKey?: string) =>
+  invoke<R2Destination | null>("r2_settings", { action, destination, accessKey });
+export const testR2Connection = (destination: R2Destination) =>
+  invoke<{ remaining_object: string | null }>("test_r2_connection", { destination });
+export function backupDatabase(serverAccount: string, project: string, endpoint: string, token: string,
+  destination: R2Destination, progress: (bytes: number) => void) {
+  const onProgress = new Channel<number>();
+  onProgress.onmessage = progress;
+  return invoke<string>("database_backup", { serverAccount, project, endpoint, token, destination, onProgress });
+}
 export type BrowserTable = { oid: number; schema: string; name: string };
-export type BrowserColumn = { name: string; type: string; key: boolean };
+export type BrowserColumn = { name: string; type: string; key: boolean; foreign?: boolean };
 export type BrowserCell = { value: string | null; clipped: boolean };
 export type BrowserPage = {
   table: BrowserTable; columns: BrowserColumn[]; offset: number; column_offset: number; total_columns: number;

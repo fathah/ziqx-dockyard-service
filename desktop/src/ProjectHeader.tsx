@@ -1,4 +1,5 @@
 import ProjectLogo from "./ProjectLogo";
+import { ProjectTitle, useProjectPreferences } from "./ProjectPreferences";
 import Button from "./Button";
 import { ArrowUpRight, Globe2, Layers3, Plus, Settings2 } from "lucide-react";
 import type { Project } from "./types";
@@ -6,21 +7,24 @@ import Accordion from "./Accordion";
 
 export default function ProjectHeader({
   project: p,
+  folder,
   onAddFlavor,
   onDeploy,
 }: {
   project: Project;
+  folder?: string;
   onAddFlavor: () => void;
   onDeploy: () => void;
 }) {
+  const { names } = useProjectPreferences();
   const environment = p.environment[0].toUpperCase() + p.environment.slice(1);
   return (
     <header className="project-header">
       <div className="project-header-top">
         <div className="project-header-identity">
-          <ProjectLogo project={p.id} name={p.app_id} editable />
+          <ProjectLogo project={p.id} name={names[p.id]?.name || p.app_id} editable />
           <div>
-            <h1>{p.app_id}</h1>
+            <ProjectTitle target={{ id: p.id, name: p.app_id, folder: folder || p.adoption?.source_name || p.id }} />
             <div className="project-header-badges">
               <span
                 className={`tag ${p.environment === "production" ? "green" : "neutral"}`}

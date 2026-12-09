@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import Button from "./Button";
 import CopyButton from "./CopyButton";
+import { useProjectPreferences } from "./ProjectPreferences";
 import MigrationSearchSelect from "./MigrationSearchSelect";
 import MigrationDatabases from "./MigrationDatabases";
 import MigrationMongo from "./MigrationMongo";
@@ -194,6 +195,7 @@ export default function ServerMigration({
   currentProject?: Project;
   openSettings: () => void;
 }) {
+  const { names } = useProjectPreferences();
   const [projects, setProjects] = useState<Project[] | null>(null);
   const [destinationId, setDestinationId] = useState<string | null>(null);
   const [pickedProject, setPickedProject] = useState("");
@@ -449,7 +451,7 @@ export default function ServerMigration({
     clearResult();
   };
   const projectName =
-    selected?.app_id || selected?.adoption?.source_name || selected?.id;
+    (selected && names[selected.id]?.name) || selected?.app_id || selected?.adoption?.source_name || selected?.id;
   const canPrepare = Boolean(activeServer && destination && selected && ready);
   const inSetup = task === "setup";
   const changing = Boolean(busy || helperActivity);
@@ -584,10 +586,11 @@ export default function ServerMigration({
               }
               options={(projects ?? []).map((p) => ({
                 value: p.id,
-                label: p.app_id || p.adoption?.source_name || p.id,
+                label: names[p.id]?.name || p.app_id || p.adoption?.source_name || p.id,
                 detail: p.environment,
                 keywords: [
                   p.id,
+                  p.app_id,
                   p.adoption?.source_name,
                   p.adoption?.compose_project,
                 ].join(" "),

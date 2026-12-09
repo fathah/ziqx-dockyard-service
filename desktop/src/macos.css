@@ -1650,3 +1650,22 @@ label small,
 .job-section-heading h3 {
   margin: 0;
 }
+
+.dockyard-toast, .dockyard-toast > div { cursor: pointer; }
+.toast-dismiss { display: grid; place-items: center; width: 26px; height: 26px; flex: none; padding: 0; border: 0; border-radius: 5px; color: inherit; background: transparent; cursor: pointer; }
+.toast-dismiss:hover, .toast-dismiss:focus-visible { background: color-mix(in srgb, currentColor 12%, transparent); }
+.connection-notice { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+
+.project-display-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.project-display-title h1 { overflow-wrap: anywhere; }
+.project-display-title > .icon-button { flex: 0 0 auto; }
+.project-preferences-form { display: grid; gap: 14px; padding: 16px 20px; }
+.project-preferences-form > p { margin: 0; }
+.project-preferences-form label { display: block; }
+.project-preferences-form label input:not([type=checkbox]) { display: block; width: 100%; margin-top: 6px; }
+.project-preferences-form .project-delete-volumes { display: flex; align-items: baseline; gap: 8px; }
+.project-preferences-form code { overflow-wrap: anywhere; }
+.project-preferences-actions { display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: 8px; }
+.project-preferences-actions .project-remove-link { color: #b22c25; margin-right: auto; }
+.project-preferences-actions .button.danger { background: #b42318; color: white; }
+.project-name-backup { border-top: 1px solid var(--line, #ddd); padding-top: 16px; margin-top: 16px; }

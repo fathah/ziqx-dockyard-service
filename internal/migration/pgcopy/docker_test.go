@@ -145,6 +145,40 @@ func TestDockerPostgresMigration(t *testing.T) {
 	if token == "" || len(cat.Databases) < 3 {
 		t.Fatal("expected independent named source databases")
 	}
+	t.Run("project backup restores with pg_restore", func(t *testing.T) {
+		scoped, err := src.ForProject(ctx, "site")
+		if err != nil {
+			t.Fatal(err)
+		}
+		catalog, err := scoped.BrowseCatalog(ctx, ep)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var selected string
+		for _, d := range catalog.Databases {
+			if d.Name == name {
+				selected = d.Token
+			}
+		}
+		var output bytes.Buffer
+		if err := scoped.Backup(ctx, ep, selected, &output); err != nil {
+			t.Fatal(err)
+		}
+		header, dump, ok := bytes.Cut(output.Bytes(), []byte("\n"))
+		var database string
+		if !ok || json.Unmarshal(header, &database) != nil || database != name || !bytes.HasPrefix(dump, []byte("PGDMP")) {
+			t.Fatal("expected database identity followed by a PostgreSQL custom archive")
+		}
+		sql(to, "postgres", "CREATE DATABASE backup_check")
+		restore := exec.CommandContext(ctx, docker, "exec", "-i", to, "pg_restore", "--exit-on-error", "-U", "postgres", "-d", "backup_check")
+		restore.Stdin = bytes.NewReader(dump)
+		if msg, err := restore.CombinedOutput(); err != nil {
+			t.Fatalf("restore: %v %s", err, msg)
+		}
+		if got := sql(to, "backup_check", "SELECT n FROM ledger"); got != "before" {
+			t.Fatalf("restored row %q", got)
+		}
+	})
 	stream := afterHeader{action: func() { sql(from, name, `INSERT INTO ledger(id,n) VALUES (100,'after snapshot')`) }}
 	if err = src.Export(ctx, s, ep, token, &stream); err != nil {
 		t.Fatal("dump", err)
@@ -805,7 +839,7 @@ INSERT INTO child VALUES(1,'duplicate'),(1,'duplicate'); CREATE MATERIALIZED VIE
 		}
 	})
 	t.Run("browse pages, identifiers and composite keys", func(t *testing.T) {
-		sql(from, "unrelated", `CREATE SCHEMA "space schema"; CREATE TABLE "space schema"."people's table" ("Key" int, "other key" int, "note" text, PRIMARY KEY("other key","Key")); INSERT INTO "space schema"."people's table" SELECT n,1,NULL FROM generate_series(1,56) n`)
+		sql(from, "unrelated", `CREATE SCHEMA "space schema"; CREATE TABLE "space schema"."people's table" ("Key" int, "other key" int, "note" text, PRIMARY KEY("other key","Key"), FOREIGN KEY("other key","Key") REFERENCES "space schema"."people's table"("other key","Key")); INSERT INTO "space schema"."people's table" SELECT n,1,NULL FROM generate_series(1,56) n`)
 		cols := []string{}
 		for i := 0; i < 35; i++ {
 			cols = append(cols, fmt.Sprintf("c%d int", i))
@@ -833,7 +867,7 @@ INSERT INTO child VALUES(1,'duplicate'),(1,'duplicate'); CREATE MATERIALIZED VIE
 				}
 			} else {
 				first, err := src.BrowseRows(ctx, ep, db, r.OID, 0, 0)
-				if err != nil || !first.More || len(first.Rows) != 50 || !first.Columns[0].Key || !first.Columns[1].Key {
+				if err != nil || !first.More || len(first.Rows) != 50 || !first.Columns[0].Key || !first.Columns[1].Key || !first.Columns[0].Foreign || !first.Columns[1].Foreign {
 					t.Fatal("first page", err)
 				}
 				last, err := src.BrowseRows(ctx, ep, db, r.OID, 50, 0)

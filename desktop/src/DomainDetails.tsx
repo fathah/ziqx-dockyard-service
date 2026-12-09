@@ -7,6 +7,7 @@ import {
   Fingerprint,
   Plus,
   RefreshCw,
+  Search,
   TriangleAlert,
   X,
 } from "lucide-react";
@@ -15,7 +16,12 @@ import Button from "./Button";
 import Dialog from "./Dialog";
 import { ErrorBox, RecordEditor } from "./DomainProviders";
 import HostnameEditor, { type HostEdit } from "./HostnameEditor";
-import { emailKind, shortName } from "./domainInventory";
+import {
+  editableRecordTypes,
+  emailKind,
+  searchDNSRecords,
+  shortName,
+} from "./domainInventory";
 import type { DNSRecord, DomainServer, DomainView } from "./domainInventory";
 import type { DomainHTTPSCheck } from "./api";
 
@@ -102,11 +108,8 @@ export default function DomainDetails({
   const [removing, setRemoving] = useState<DNSRecord | null>(null);
   const [removeError, setRemoveError] = useState("");
   const [busy, setBusy] = useState(false);
-  const rawRecords = view.records.filter((r) =>
-    (r.type + " " + r.name + " " + r.content)
-      .toLowerCase()
-      .includes(query.trim().toLowerCase()),
-  );
+  const searching = !view.error && Boolean(query.trim());
+  const rawRecords = searchDNSRecords(view.records, view.zone.name, query);
   const last = Math.max(1, Math.ceil(rawRecords.length / 50)),
     page = Math.min(pageNo, last);
   const issue = view.issues.find((i) => !dismissed.includes(i.key));
@@ -183,7 +186,22 @@ export default function DomainDetails({
       )}
       <div className={"dw-layout " + (edit ? "editing" : "")}>
         <div className="dw-primary">
-          <div className="dw-card dw-scroll">
+          {!view.error && (
+            <label className="dw-search dw-record-search">
+              <Search size={14} aria-hidden="true" />
+              <input
+                type="search"
+                aria-label="Search DNS records by type, name, or value"
+                placeholder="Search by type, name, or value"
+                value={query}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setPageNo(1);
+                }}
+              />
+            </label>
+          )}
+          <div className="dw-card dw-scroll" hidden={searching}>
             <table className="dw-table dw-hosts">
               <thead>
                 <tr>
@@ -294,7 +312,7 @@ export default function DomainDetails({
               </p>
             )}
           </div>
-          {!view.error && (
+          {!view.error && !searching && (
             <section className="dw-card dw-mail">
               <header>
                 <button
@@ -403,28 +421,24 @@ export default function DomainDetails({
             </section>
           )}
           {!view.error && (
-            <details
-              className="dw-advanced"
-              open={raw}
-              onToggle={(e) => setRaw(e.currentTarget.open)}
-            >
-              <summary>
-                All DNS records <span>{view.records.length}</span>
-              </summary>
-              {raw && (
+            <section className="dw-advanced">
+              {!searching && (
+                <button
+                  className="dw-record-toggle"
+                  aria-expanded={raw}
+                  onClick={() => setRaw(!raw)}
+                >
+                  <ChevronDown size={14} className={raw ? "dw-up" : ""} />
+                  All DNS records ({view.records.length})
+                </button>
+              )}
+              {(searching || raw) && (
                 <div className="dw-card">
                   <div className="dw-toolbar">
-                    <input
-                      className="dw-input"
-                      type="search"
-                      aria-label="Find DNS record"
-                      placeholder="Find a record"
-                      value={query}
-                      onChange={(e) => {
-                        setQuery(e.target.value);
-                        setPageNo(1);
-                      }}
-                    />
+                    <h2 aria-live="polite">
+                      {rawRecords.length}{" "}
+                      {rawRecords.length === 1 ? "DNS record" : "DNS records"}
+                    </h2>
                     <Button
                       className="button small"
                       onClick={() => setRecordEdit({ record: null })}
@@ -460,16 +474,7 @@ export default function DomainDetails({
                                   <Button
                                     className="button small"
                                     disabled={
-                                      ![
-                                        "A",
-                                        "AAAA",
-                                        "CNAME",
-                                        "TXT",
-                                        "MX",
-                                        "NS",
-                                        "CAA",
-                                        "SRV",
-                                      ].includes(r.type)
+                                      !editableRecordTypes.includes(r.type)
                                     }
                                     onClick={() => setRecordEdit({ record: r })}
                                   >
@@ -520,7 +525,7 @@ export default function DomainDetails({
                   )}
                 </div>
               )}
-            </details>
+            </section>
           )}
         </div>
         {edit && (

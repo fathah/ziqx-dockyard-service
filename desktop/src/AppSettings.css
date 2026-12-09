@@ -1,0 +1,92 @@
+dialog.integrations-dialog {
+  width: min(500px, calc(100vw - 32px));
+  padding: 22px;
+  border-radius: 16px;
+  border: 1px solid var(--line);
+  color: var(--ink);
+  box-shadow: 0 16px 65px #1d24332e;
+}
+dialog.integrations-dialog::backdrop {
+  background: #24293750;
+}
+.integrations-dialog .provider-dialog-heading {
+  align-items: flex-start;
+  margin-bottom: 16px;
+}
+.integrations-dialog .provider-dialog-heading p {
+  font-size: 13px;
+  margin: 4px 0 0;
+}
+.integrations-dialog .integration {
+  display: grid;
+  gap: 10px;
+  border: 1px solid #dfe1e7;
+  border-radius: 10px;
+  padding: 15px;
+  margin-top: 10px;
+}
+.integration-heading,
+.settings-actions,
+.integrations-dialog footer {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.integration-heading h3 {
+  margin: 0;
+  color: var(--ink);
+  font-size: 14px;
+}
+.integration-heading p {
+  font-size: 11px;
+}
+.integration-icon {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: #eef0fc;
+  color: #5861a1;
+}
+.integration-icon.r2 {
+  color: #a45b17;
+  background: #fff1de;
+}
+.integration-state {
+  margin-left: auto;
+  border-radius: 15px;
+  padding: 3px 8px;
+  font-size: 11px;
+  background: #f0f1f4;
+  color: #545b68;
+}
+.integration-state.configured {
+  background: #eaf5ee;
+  color: #346648;
+}
+.integration p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.settings-actions {
+  flex-wrap: wrap;
+}
+.settings-form {
+  display: grid;
+  gap: 10px;
+}
+.settings-form label {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.settings-form input {
+  width: 100%;
+}
+.integrations-dialog footer {
+  margin-top: 16px;
+  font-size: 12px;
+  color: #666c78;
+}

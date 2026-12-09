@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import toast from "react-hot-toast";
 import * as api from "./api";
+import { useProjectPreferences } from "./ProjectPreferences";
 import ProjectLogo, { ProjectLogoScope } from "./ProjectLogo";
 import { previousHttpsCheck, rememberHttpsCheck } from "./projectHttpsHistory";
 import { useServerUpdates } from "./serverUpdates";
@@ -186,6 +187,7 @@ export default function ProjectsDashboard({
   openUpdates,
 }: Props) {
   const scope = useContext(ProjectLogoScope);
+  const { names } = useProjectPreferences();
   const [query, setQuery] = useState("");
   const [env, setEnv] = useState("all");
   const [filter, setFilter] = useState("All");
@@ -297,10 +299,14 @@ export default function ProjectsDashboard({
           (s) => Date.parse(s.release.created_at) || 0,
         ),
       );
-      const name = p?.app_id ?? obs!.name;
+      const canonicalName = p?.app_id ?? obs!.name;
+      const name = names[id]?.name || canonicalName;
       const environment = p?.environment ?? obs!.environment;
       const searchText = [
         name,
+        canonicalName,
+        ...(obs ? [obs.name] : []),
+        ...(p?.adoption ? [p.adoption.source_name] : []),
         id,
         ...domains,
         ...services,

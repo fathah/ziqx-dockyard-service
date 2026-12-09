@@ -187,6 +187,12 @@
   outline: 2px solid var(--dw-blue);
   outline-offset: 1px;
 }
+.dw-record-search {
+  width: min(100%, 280px);
+}
+.domain-workspace .dw-record-search input[type="search"] {
+  flex: 1;
+}
 .dw-scroll {
   overflow-x: auto;
 }
@@ -394,6 +400,14 @@
   border-color: #b8ccf4;
   box-shadow: 0 9px 25px #202a4620;
 }
+@container (width > 690px) {
+  .dw-inspector {
+    position: sticky;
+    top: 12px;
+    max-height: calc(100dvh - 24px);
+    overflow-y: auto;
+  }
+}
 .dw-inspector > header,
 .dw-inspector footer {
   justify-content: space-between;
@@ -513,20 +527,19 @@
   color: var(--dw-sub);
   font-size: 12px;
 }
-.dw-advanced summary {
+.dw-record-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 0;
   cursor: pointer;
-  width: fit-content;
   padding: 3px 0;
 }
-.dw-advanced summary span {
-  margin-left: 3px;
-}
-.dw-advanced[open] > .dw-card {
+.dw-record-toggle + .dw-card {
   margin-top: 8px;
-}
-.dw-advanced .dw-input {
-  width: 160px;
-  margin-right: auto;
 }
 .dw-pager {
   justify-content: flex-end;

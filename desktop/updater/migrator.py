@@ -373,6 +373,7 @@ def main(args):
                   "browse-rows": ["-endpoint", "-digest", "-relation", "-offset", "-column-offset"]}
     browse_ops["browse-cell"] = browse_ops["browse-rows"] + ["-row-version"]
     browse_ops.update({mode.replace("browse-", "browse-project-", 1): ["-project", *args] for mode, args in list(browse_ops.items())})
+    browse_ops["browse-project-backup"] = ["-project", "-endpoint", "-digest"]
     browse_ops.update({"app-plan": ["-project"], "app-prepare": ["-project", "-approval"]})
     upload_ops = {"db-folder-upload-start", "db-folder-upload-apply"}
     if mode not in {"db-folder-confirm", "db-folder-saved"} | upload_ops | volume_ops | db_ops.keys() | browse_ops.keys() | {"check", "setup", "fingerprint", "export", "stage", "verify"} or not all(

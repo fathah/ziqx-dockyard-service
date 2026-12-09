@@ -44,5 +44,8 @@ export default function useRecentProjects(
     }
   }, [history]);
 
-  return history[scope] ?? [];
+  function forget(ids: string[]) {
+    setHistory(previous => ({ ...previous, [scope]: (previous[scope] ?? []).filter(id => !ids.includes(id)) }));
+  }
+  return { recent: history[scope] ?? [], forget };
 }

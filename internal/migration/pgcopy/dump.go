@@ -315,3 +315,40 @@ func DecodeName(encoded string) (string, error) {
 	}
 	return name, nil
 }
+
+// Backup writes the resolved database name followed by a standard pg_restore archive.
+func (h Host) Backup(ctx context.Context, endpoint, token string, out io.Writer) error {
+	if h.browse == nil {
+		return fail("PROJECT")
+	}
+	e, cluster, db, err := h.database(ctx, h.Config.ServerID, endpoint, token)
+	if err != nil {
+		return err
+	}
+	p, err := h.session(ctx, e, db.Name, true)
+	if err != nil {
+		return err
+	}
+	defer p.close()
+	// Bind pg_dump to a snapshot of the same catalog entry the user selected.
+	sql := fmt.Sprintf("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SELECT pg_export_snapshot() FROM pg_database WHERE datname=current_database() AND oid=%d AND (pg_control_system()).system_identifier::text=%s; SELECT 'END';", db.OID, literal(cluster.ID))
+	if err = p.send(sql); err != nil {
+		return err
+	}
+	snapshot, err := p.line()
+	if err != nil || !snapshotID.MatchString(snapshot) {
+		return fail("SELECTION")
+	}
+	cmd, err := h.client(ctx, e, true, "pg_dump", "--no-password", "--format=custom", "--lock-wait-timeout=5s", "--snapshot="+snapshot, "--dbname="+databaseArg(db.Name))
+	if err != nil {
+		return err
+	}
+	if err = json.NewEncoder(out).Encode(db.Name); err != nil {
+		return err
+	}
+	cmd.Stdout = out
+	if err = cmd.Run(); err != nil {
+		return fail("DUMP")
+	}
+	return nil
+}

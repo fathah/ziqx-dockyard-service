@@ -103,6 +103,8 @@ func (q preparation) databaseOperation(c config.Config, in io.Reader, out io.Wri
 			return model.Fail("MIGRATION_REQUEST_INVALID")
 		}
 		result, err = host.PrepareApp(ctx, q.Project, q.approval)
+	case "browse-backup":
+		return host.Backup(ctx, q.endpoint, q.digest, out)
 	case "browse-instances":
 		result, err = host.Instances(ctx)
 	case "browse-catalog":

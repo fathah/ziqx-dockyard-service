@@ -553,7 +553,7 @@ fn python_command(args: &[&str]) -> Result<String, String> {
             .join(" ")
     ))
 }
-fn python_script(
+pub(crate) fn python_script(
     session: &Session,
     source: &str,
     args: &[&str],

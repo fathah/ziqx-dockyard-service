@@ -34,6 +34,7 @@ import type {
   Zone,
   ZoneCopy,
 } from "./domainInventory";
+import { cachedDomains, catalogLifetime, domainCatalogFresh, emptyCatalog, invalidateDomainCatalog, loadDomains, type DomainCatalog } from "./domainCatalogCache";
 import "./DomainsWorkspace.css";
 
 type Props = {
@@ -42,18 +43,25 @@ type Props = {
   active?: string | null;
   routes: ReactNode;
 };
-type Catalog = {
-  providers: Provider[];
-  zones: ZoneCopy[];
-  errors: string[];
-  at?: Date;
-};
-const empty: Catalog = { providers: [], zones: [], errors: [] };
+const routeCache = new Map<string, { data?: ServerRoutes; at: number; pending?: Promise<ServerRoutes> }>();
 
-async function pages<T>(command: string, args: object, active: () => boolean) {
+function peerRoutes(account: string, ip: string) {
+  const key = JSON.stringify([account, ip]);
+  const entry = routeCache.get(key) ?? { at: 0 };
+  if (entry.pending) return entry.pending;
+  if (entry.data && Date.now() - entry.at < catalogLifetime) return Promise.resolve(entry.data);
+  routeCache.set(key, entry);
+  entry.pending = invoke<ServerRoutes>("domain_server_routes", { account }).then(data => {
+    entry.data = data;
+    entry.at = Date.now();
+    return data;
+  }).finally(() => { entry.pending = undefined; });
+  return entry.pending;
+}
+async function pages<T>(command: string, args: object) {
   let number = 1;
   const rows = [];
-  while (active()) {
+  while (true) {
     const result = await invoke<Listing<T>>(command, {
       ...args,
       pageNumber: number,
@@ -65,7 +73,7 @@ async function pages<T>(command: string, args: object, active: () => boolean) {
   return rows;
 }
 
-async function readCatalog(active: () => boolean) {
+async function readCatalog(previous: DomainCatalog) {
   const providers = await invoke<Provider[]>("provider_list");
   const errors: string[] = [];
   const zones = new Map<string, ZoneCopy>();
@@ -74,7 +82,6 @@ async function readCatalog(active: () => boolean) {
       const available = await pages<Zone>(
         "provider_zones",
         { provider: provider.id },
-        active,
       );
       for (const zone of available) {
         const copy = zones.get(zone.id);
@@ -89,6 +96,11 @@ async function readCatalog(active: () => boolean) {
       }
     } catch (e) {
       errors.push(provider.name + " · " + String(e));
+      for (const old of previous.zones) {
+        if (old.provider.id === provider.id && !zones.has(old.zone.id)) {
+          zones.set(old.zone.id, { ...old, provider, connections: [provider], error: String(e) });
+        }
+      }
     }
   }
   const result = [...zones.values()].sort((a, b) =>
@@ -97,19 +109,17 @@ async function readCatalog(active: () => boolean) {
   const queue = result.values();
   async function readZones() {
     for (const copy of queue) {
-      if (!active()) return;
       for (const provider of copy.connections ?? [copy.provider]) {
-        if (!active()) return;
         try {
           copy.records = await pages<DNSRecord>(
             "provider_records",
             { provider: provider.id, zone: copy.zone.id },
-            active,
           );
           copy.provider = provider;
           delete copy.error;
           break;
         } catch (e) {
+          copy.records = previous.zones.find(z => z.zone.id === copy.zone.id)?.records ?? [];
           copy.error = String(e);
         }
       }
@@ -118,7 +128,7 @@ async function readCatalog(active: () => boolean) {
   await Promise.all(
     Array.from({ length: Math.min(3, result.length) }, readZones),
   );
-  return { providers, zones: result, errors, at: new Date() };
+  return { providers, zones: result, errors, at: errors.length || result.some(z => z.error) ? previous.at : Date.now() };
 }
 
 function synced(at: Date, now: number) {
@@ -140,28 +150,30 @@ export function ProviderDomains({ preview, servers, active, routes }: Props) {
   const [page, setPage] = useState<"list" | "providers" | "routes">("list");
   const [zoneID, setZoneID] = useState("");
   const [revision, setRevision] = useState(0);
-  const [catalog, setCatalog] = useState<Catalog>(empty);
+  const [catalog, setCatalog] = useState<DomainCatalog>(() => preview ? emptyCatalog : cachedDomains());
   const [peers, setPeers] = useState<Record<string, ServerRoutes>>({});
   const [unavailable, setUnavailable] = useState<string[]>([]);
-  const [loading, setLoading] = useState(!preview);
+  const [loading, setLoading] = useState(!preview && !cachedDomains().at);
   const [search, setSearch] = useState("");
   const [accountFilter, setAccount] = useState("");
   const [filter, setFilter] = useState("All");
   const [adding, setAdding] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [now, setNow] = useState(Date.now);
-  const reload = useCallback(() => setRevision((r) => r + 1), []);
+  const reload = useCallback(() => { invalidateDomainCatalog(); routeCache.clear(); setRevision(r => r + 1); }, []);
   const peerKey = JSON.stringify(
     servers
       .filter((s) => s.id !== active)
-      .map((s) => s.id)
+      .map((s) => [s.id, s.ip])
       .sort(),
   );
   useEffect(() => {
     if (preview || page !== "list") return;
     let alive = true;
-    setLoading(true);
-    void readCatalog(() => alive)
+    const cached = cachedDomains();
+    setCatalog(cached);
+    setLoading(!domainCatalogFresh());
+    void loadDomains(readCatalog)
       .then((snapshot) => {
         if (alive) {
           setCatalog(snapshot);
@@ -169,7 +181,7 @@ export function ProviderDomains({ preview, servers, active, routes }: Props) {
         }
       })
       .catch((e) => {
-        if (alive) setCatalog({ ...empty, errors: [String(e)] });
+        if (alive) setCatalog({ ...cachedDomains(), errors: [String(e)] });
       })
       .finally(() => {
         if (alive) setLoading(false);
@@ -181,15 +193,17 @@ export function ProviderDomains({ preview, servers, active, routes }: Props) {
   useEffect(() => {
     if (preview || page !== "list") return;
     let alive = true;
-    setPeers({});
+    const accounts: [string, string][] = JSON.parse(peerKey);
+    setPeers(Object.fromEntries(accounts.flatMap(([id, ip]) => {
+      const data = routeCache.get(JSON.stringify([id, ip]))?.data;
+      return data ? [[id, data]] : [];
+    })));
     setUnavailable([]);
     void (async () => {
-      for (const account of JSON.parse(peerKey) as string[]) {
+      for (const [account, ip] of accounts) {
         if (!alive) return;
         try {
-          const data = await invoke<ServerRoutes>("domain_server_routes", {
-            account,
-          });
+          const data = await peerRoutes(account, ip);
           if (alive) setPeers((p) => ({ ...p, [account]: data }));
         } catch {
           if (alive) setUnavailable((p) => [...p, account]);
@@ -289,7 +303,7 @@ export function ProviderDomains({ preview, servers, active, routes }: Props) {
         back={back}
         refresh={reload}
         loading={loading}
-        syncedAt={catalog.at?.getTime()}
+        syncedAt={catalog.at}
       />
     );
   return (
@@ -304,11 +318,8 @@ export function ProviderDomains({ preview, servers, active, routes }: Props) {
                 accounts.length +
                 (accounts.length === 1 ? " account" : " accounts")
               : ""}
-            {loading
-              ? " · Syncing…"
-              : catalog.at
-                ? " · " + synced(catalog.at, now)
-                : ""}
+            {catalog.at ? " · " + synced(new Date(catalog.at), now) : ""}
+            {loading ? " · Syncing…" : ""}
           </p>
         </div>
         <div className="dw-actions">
@@ -478,7 +489,7 @@ export function ProviderDomains({ preview, servers, active, routes }: Props) {
           <div className="dw-empty" role="status">
             {preview
               ? "Connect a provider in the unlocked desktop app."
-              : loading
+              : loading && !catalog.at
                 ? "Loading domains…"
                 : catalog.errors.length && !views.length
                   ? "Domain inventory unavailable."

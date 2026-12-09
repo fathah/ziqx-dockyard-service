@@ -85,6 +85,42 @@ export function shortName(name: string, zone: string) {
       ? full.slice(0, -root.length - 1)
       : full;
 }
+export const editableRecordTypes = [
+  "A",
+  "AAAA",
+  "CNAME",
+  "TXT",
+  "MX",
+  "NS",
+  "CAA",
+  "SRV",
+];
+
+export function searchDNSRecords(
+  records: DNSRecord[],
+  zone: string,
+  query: string,
+) {
+  const term = query.trim().toLowerCase();
+  if (!term) return records;
+  const type = term.toUpperCase();
+  if (
+    editableRecordTypes.includes(type) ||
+    records.some((record) => record.type === type)
+  ) {
+    return records.filter((record) => record.type === type);
+  }
+  return records.filter((record) =>
+    [
+      record.type,
+      record.name,
+      shortName(record.name, zone),
+      record.content,
+      ...Object.values(record.data ?? {}),
+    ].some((value) => String(value).toLowerCase().includes(term)),
+  );
+}
+
 export function normalizedIP(value: string) {
   const v = value.trim();
   if (!v.includes(":")) return v;

@@ -95,7 +95,9 @@ Desktop checks a fresh source snapshot after commit and makes a second pass if i
 
 ## Browse database tables and rows
 
-Open **Projects → your project → Databases** on the active server and use **Set up migrator** if prompted. Select a linked PostgreSQL instance and logical database, then filter the schema-qualified table list and select a table. The browser reads 50 rows at a time. Primary keys are marked in the column headings. Select a cell to inspect its value, including long values in text pages. Wide tables provide additional column pages. Refresh rows to see newer commits. Each page uses a short read-only transaction and is cleared when you leave the tab, switch servers or lock Desktop.
+Open the project’s **Databases** tab and choose **Set up migrator** if prompted. Select a PostgreSQL instance and database. Use **Find table** to search across schemas. **Data** shows 50 rows per page, with column selection and a filter for the current page. Select a cell to inspect the row, copy its displayed fields as JSON or read a long value in chunks. **Structure** lists column types and primary and foreign keys. **SQL** provides a sample query to copy.
+
+To enable backups, open **Settings → Cloudflare R2 → Set up R2**. Enter the Cloudflare account ID, bucket name and R2 access key ID for a bucket-scoped Object Read & Write credential. Enter its secret in the Mac prompt. Select **Test connection** to upload and remove a small test file in that bucket. Choose **Back up** on the selected database to stream a PostgreSQL custom-format dump through Dockyard to that bucket. Keep Dockyard open until it displays the object path. The downloaded archive can be restored with `pg_restore`.
 
 ## Connect service domains and repair readiness checks
 

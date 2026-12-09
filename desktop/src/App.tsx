@@ -12,6 +12,7 @@ import ServerMigration from "./ServerMigration";
 import ServerDiagnostics from "./ServerDiagnostics";
 import ServerUpdater from "./ServerUpdater";
 import ProjectsDashboard from "./ProjectsDashboard";
+import { ProjectPreferences, ProjectTitle, useProjectPreferences } from "./ProjectPreferences";
 import { ServerUpdatesProvider, useServerUpdateSession } from "./serverUpdates";
 import {
   useCallback,
@@ -62,7 +63,7 @@ import { composeForEditor, lintCompose } from "./composeLint";
 import ProjectConfiguration, {
   type HealthcheckRequest,
 } from "./ProjectConfiguration";
-import ProjectLogo, { ProjectLogoScope } from "./ProjectLogo";
+import ProjectLogo, { ProjectLogoScope, clearCachedLogo } from "./ProjectLogo";
 import ProjectHeader, { ProjectSummary } from "./ProjectHeader";
 import ProjectLogs from "./ProjectLogs";
 import ServiceUpdate from "./ServiceUpdate";
@@ -166,6 +167,10 @@ const projectName = (projects: Project[], id: string) => {
     ? p.app_id
     : `${p.app_id} · ${p.environment}`;
 };
+function ActivityProjectName({ projects, id }: { projects: Project[]; id: string }) {
+  const { names } = useProjectPreferences();
+  return <>{names[id]?.name || projectName(projects, id)}</>;
+}
 const ago = (s?: string) =>
   s
     ? new Date(s).toLocaleString(undefined, {
@@ -454,12 +459,13 @@ function App() {
     : activeServer && activeServer !== "primary"
       ? `saved-server:${activeServer}`
       : `server:${session.profile?.server_ip ?? ""}`;
-  const recentProjects = useRecentProjects(serverScope, selected);
+  const { recent: recentProjects, forget: forgetRecentProjects } = useRecentProjects(serverScope, selected);
   const [projectSection, setProjectSection] = useState("overview");
   const [modal, setModal] = useState<Modal>(null);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState<boolean | "r2">(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [connectionLost, setConnectionLost] = useState(false);
   const [jobsReady, setJobsReady] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const serverUpdates = useServerUpdateSession(
@@ -512,6 +518,7 @@ function App() {
     setUpdated(undefined);
     setLoading(false);
     setJobsReady(false);
+    setConnectionLost(false);
     setSetupDialog(null);
     setError("");
   }, []);
@@ -549,6 +556,10 @@ function App() {
     toast.error(error, { id: error });
     setError("");
   }, [error, locked]);
+  const backgroundError = useCallback((cause: unknown) => {
+    if (String(cause).includes("CONNECTION_UNAVAILABLE:")) setConnectionLost(true);
+    else report(cause);
+  }, [report]);
   const refresh = useCallback(
     async (ids?: string[]) => {
       if (!unlocked.current) return;
@@ -556,7 +567,12 @@ function App() {
       if (refreshing.current === version) return;
       refreshing.current = version;
       setLoading(true);
-      setError("");
+      let reachable = true;
+      const readError = (cause: unknown) => {
+        if (epoch.current !== version) return;
+        if (String(cause).includes("CONNECTION_UNAVAILABLE:")) reachable = false;
+        backgroundError(cause);
+      };
       try {
         // Saved writes are local state; keep them current even while the VPS
         // service is stopped and the project read cannot connect.
@@ -571,12 +587,14 @@ function App() {
         const inv = await api
           .read<Inventory>({ kind: "inventory" })
           .catch((e) => {
-            if (epoch.current === version) report(e);
+            readError(e);
             return null;
           });
         if (epoch.current !== version) return;
-        setInventory(inv);
-        setUpdated(new Date().toISOString());
+        if (inv) {
+          setInventory(inv);
+          setUpdated(new Date().toISOString());
+        }
         const info = await api.sessionInfo();
         if (epoch.current !== version) return;
         if (!info.unlocked) {
@@ -598,15 +616,18 @@ function App() {
           if (epoch.current !== version) return;
           for (const result of pair) {
             if (result.status === "fulfilled") fetched.push(result.value);
-            else report(result.reason);
+            else readError(result.reason);
           }
         }
         if (epoch.current !== version) return;
-        setJobs(fetched);
+        setJobs(previous => tracked.flatMap(id => fetched.find(j => j.job_id === id) ?? previous.find(j => j.job_id === id) ?? []));
         const remaining = await api.pendingInfo();
-        if (epoch.current === version) setPending(remaining);
+        if (epoch.current === version) {
+          setPending(remaining);
+          setConnectionLost(!reachable);
+        }
       } catch (e) {
-        if (epoch.current === version) report(e);
+        readError(e);
       } finally {
         if (refreshing.current === version) refreshing.current = null;
         if (epoch.current === version) {
@@ -615,7 +636,7 @@ function App() {
         }
       }
     },
-    [report, lockSession],
+    [backgroundError, lockSession],
   );
   useEffect(() => {
     if (!api.native) return;
@@ -707,6 +728,7 @@ function App() {
       loseSession();
       setSavedServers(lockedServers ?? savedServers);
       setPage("projects");
+      setConnectionLost(false);
       setProjectSection("overview");
       setSession(next);
       setHasEnrollment(true);
@@ -917,6 +939,21 @@ function App() {
   return (
     <ServerUpdatesProvider value={serverUpdates}>
       <ProjectLogoScope.Provider value={serverScope}>
+        <ProjectPreferences key={serverScope}
+          account={api.native && !preview && session.unlocked ? activeServer ?? undefined : undefined}
+          server={session.profile?.name || session.profile?.server_id || "this server"}
+          removed={(id, observedId) => {
+            const keys = [id, "observed:" + observedId];
+            forgetRecentProjects(keys);
+            keys.forEach(key => clearCachedLogo(serverScope, key));
+            epoch.current++;
+            setSelected(null);
+            setPage("projects");
+            setProjects(rows => rows.filter(p => p.id !== id));
+            setJobs(rows => rows.filter(job => job.project_id !== id));
+            setInventory(current => current && { ...current, projects: current.projects.filter(p => p.id !== id && p.id !== observedId) });
+            void refresh();
+          }}>
         {locked && lockScreen}
         <div
           key={activeServer ?? "workspace"}
@@ -1050,8 +1087,8 @@ function App() {
                 <LoaderCircle size={14} className="spin" aria-hidden="true" />
                 <span>
                   {runningJob
-                    ? `${activityVerb(runningJob.action)} ${projectName(projects, runningJob.project_id)}…`
-                    : `${operationLabel(queuedJobs[0].action)} · ${projectName(projects, queuedJobs[0].project_id)} is queued`}
+                    ? <>{activityVerb(runningJob.action)} <ActivityProjectName projects={projects} id={runningJob.project_id} />…</>
+                    : <>{operationLabel(queuedJobs[0].action)} · <ActivityProjectName projects={projects} id={queuedJobs[0].project_id} /> is queued</>}
                   {runningJob &&
                     queuedJobs.length > 0 &&
                     ` · ${queuedJobs.length} queued`}
@@ -1072,7 +1109,7 @@ function App() {
               <div className="activity-bar unconfirmed" role="status">
                 <CircleAlert size={14} aria-hidden="true" />
                 <span>
-                  {`${operationLabel(pending.action)} · ${projectName(projects, pending.project)} wasn't confirmed`}
+                  {operationLabel(pending.action)} · <ActivityProjectName projects={projects} id={pending.project} /> wasn't confirmed
                 </span>
                 <button
                   type="button"
@@ -1094,6 +1131,10 @@ function App() {
               </div>
             )}
             <div className="content">
+              {connectionLost && !locked && !preview && <div className="alert pending connection-notice" role="status">
+                <span>Reconnecting to {session.profile?.name || "the server"}…</span>
+                <Button type="button" className="button small" disabled={loading} onClick={() => void refresh()}>Retry now</Button>
+              </div>}
               {page === "security" ? (
                 <Security
                   initialTab={initialServerTab}
@@ -1147,8 +1188,10 @@ function App() {
                 <ProjectDetail
                   key={JSON.stringify([activeServer, project.id, preview])}
                   project={project}
+                  folder={shownInventory?.projects.find(row => row.id === project.id)?.name}
+                  backgroundError={backgroundError}
                   databases={api.native && !preview && session.unlocked && activeServer && session.profile?.server_ip &&
-                    <DatabaseBrowser account={activeServer} project={project.id} name={project.app_id} server={session.profile.name || session.profile.server_id} />}
+                    <DatabaseBrowser openBackupSettings={() => setSettingsOpen("r2")} account={activeServer} project={project.id} name={project.app_id} server={session.profile.name || session.profile.server_id} />}
                   migration={
                     migrationServer && (
                       <ServerMigration
@@ -1203,7 +1246,7 @@ function App() {
                   back={() => setSelected(null)}
                   openServerDetails={() => openServerDetails()}
                   databases={api.native && !preview && session.unlocked && activeServer && session.profile?.server_ip &&
-                    <DatabaseBrowser account={activeServer} project={observedProject.id} name={observedProject.name} server={session.profile.name || session.profile.server_id} />}
+                    <DatabaseBrowser openBackupSettings={() => setSettingsOpen("r2")} account={activeServer} project={observedProject.id} name={observedProject.name} server={session.profile.name || session.profile.server_id} />}
                 />
               ) : page === "projects" ? (
                 initialWorkspaceLoading ? (
@@ -1319,6 +1362,7 @@ function App() {
           )}
           {settingsOpen && !locked && (
             <AppSettings
+              configureR2={settingsOpen === "r2"}
               enabled={api.native && !preview && session.unlocked}
               close={() => setSettingsOpen(false)}
             />
@@ -1362,6 +1406,7 @@ function App() {
             />
           )}
         </div>
+        </ProjectPreferences>
       </ProjectLogoScope.Provider>
     </ServerUpdatesProvider>
   );
@@ -1480,6 +1525,8 @@ function Stat({
 }
 export function ProjectDetail({
   project: p,
+  folder,
+  backgroundError,
   databases,
   migration,
   initialTab = "overview",
@@ -1496,6 +1543,8 @@ export function ProjectDetail({
   openShell,
 }: {
   project: Project;
+  folder?: string;
+  backgroundError?: (cause: unknown) => void;
   migration?: ReactNode;
   databases?: ReactNode;
   preview: boolean;
@@ -1511,6 +1560,7 @@ export function ProjectDetail({
   openDeployments?: () => void;
   openShell?: (service: Service) => void;
 }) {
+  const reportRead = backgroundError ?? report;
   const [tab, setTab] = useState(initialTab.split("/")[0]);
   const [migrationOpened, setMigrationOpened] = useState(initialTab === "migrate");
   const [configDirty, setConfigDirty] = useState(false);
@@ -1664,7 +1714,7 @@ export function ProjectDetail({
       .catch((e) => {
         if (!cancelled) {
           setServicesError(true);
-          report(e);
+          reportRead(e);
         }
       })
       .finally(() => {
@@ -1682,7 +1732,7 @@ export function ProjectDetail({
       .catch((e) => {
         if (!cancelled) {
           setStatusError(true);
-          report(e);
+          reportRead(e);
         }
       });
     void api
@@ -1700,7 +1750,7 @@ export function ProjectDetail({
         if (!cancelled) setDNS(Array.isArray(d) ? d : (d.domains ?? []));
       })
       .catch((e) => {
-        if (!cancelled) report(e);
+        if (!cancelled) reportRead(e);
       })
       .finally(() => {
         if (!cancelled) setDnsLoading(false);
@@ -1720,7 +1770,7 @@ export function ProjectDetail({
     servicesRefresh,
     preview,
     enabled,
-    report,
+    reportRead,
   ]);
   async function check() {
     setBusy(true);
@@ -1747,6 +1797,7 @@ export function ProjectDetail({
     <>
       <ProjectHeader
         project={p}
+        folder={folder}
         onAddFlavor={() => open({ kind: "create", appID: p.app_id })}
         onDeploy={() =>
           p.mode === "compose"
@@ -2348,6 +2399,7 @@ export function Jobs({
   refresh: () => Promise<void>;
   report: (e: unknown) => void;
 }) {
+  const { names } = useProjectPreferences();
   const [found, setFound] = useState<Job | null>(null);
   const [lookingUp, setLookingUp] = useState(false);
   return (
@@ -2384,7 +2436,7 @@ export function Jobs({
             ]}
             projects={projects}
             operationLabel={operationLabel}
-            projectName={projectName}
+            projectName={(rows, id) => names[id]?.name || projectName(rows, id)}
             preview={preview}
             refresh={refresh}
             report={report}
@@ -2424,6 +2476,7 @@ function Domains({
   select: (s: string) => void;
   open: (m: Modal) => void;
 }) {
+  const { names } = useProjectPreferences();
   if (loading) {
     return (
       <>
@@ -2455,7 +2508,7 @@ function Domains({
                   {d} <ArrowUpRight size={13} />
                 </Button>
                 <p>
-                  {p.app_id} · {domainTarget(p, d)?.service || "Website"}
+                  {names[p.id]?.name || p.app_id} · {domainTarget(p, d)?.service || "Website"}
                   {p.state === "stopped"
                     ? " · Pending activation"
                     : ` · 127.0.0.1:${domainTarget(p, d)?.host_port || (p.active_slot === "green" ? p.green_port : p.blue_port)}`}
@@ -2503,8 +2556,8 @@ function Domains({
             <div className="domain-row" key={p.id}>
               <Globe2 size={20} />
               <div>
-                <strong>{p.external_domains?.join(", ") || p.app_id}</strong>
-                <p>{p.app_id} · No Dockyard-managed route</p>
+                <strong>{p.external_domains?.join(", ") || names[p.id]?.name || p.app_id}</strong>
+                <p>{names[p.id]?.name || p.app_id} · No Dockyard-managed route</p>
               </div>
               <Button
                 type="button"
@@ -2560,6 +2613,7 @@ function ObservedProjectDetail({
   openServerDetails: () => void;
   databases?: ReactNode;
 }) {
+  const { names } = useProjectPreferences();
   const [reviewOpen, setReviewOpen] = useState(false);
   const [tab, setTab] = useState("Overview");
   const browseDatabases = databases ? () => {setReviewOpen(false);setTab("Databases")} : undefined;
@@ -2576,10 +2630,10 @@ function ObservedProjectDetail({
           <div className="observed-project-identity">
             <ProjectLogo
               project={`observed:${project.id}`}
-              name={project.name}
+              name={names[project.id]?.name || project.name}
               editable
             />
-            <h1>{project.name}</h1>
+            <ProjectTitle target={{ id: project.id, name: project.name, folder: project.name }} />
           </div>
           <p>/docker/{project.name}</p>
         </div>
@@ -2598,7 +2652,7 @@ function ObservedProjectDetail({
         {["Overview", "Databases", "Migrate"].map(label => <Button key={label} type="button" aria-pressed={tab===label} className={tab===label?"selected":""} onClick={()=>setTab(label)}>{label}</Button>)}
       </nav>
       {tab === "Databases" && (databases || <section className="panel"><h2>Databases</h2><p>Unlock the server to browse this project’s PostgreSQL instances.</p></section>)}
-      {tab === "Migrate" && <section className="panel"><h2>Migrate {project.name}</h2><p>Enable project management to prepare a copy on another server.</p><Button className="button primary" onClick={()=>setReviewOpen(true)}>Review project</Button></section>}
+      {tab === "Migrate" && <section className="panel"><h2>Migrate {names[project.id]?.name || project.name}</h2><p>Enable project management to prepare a copy on another server.</p><Button className="button primary" onClick={()=>setReviewOpen(true)}>Review project</Button></section>}
       {tab === "Overview" && <>
       <div className="detail-meta">
         <Tag tone={project.present ? "green" : "red"}>

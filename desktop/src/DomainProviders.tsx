@@ -1,3 +1,4 @@
+import { invalidateDomainCatalog } from "./domainCatalogCache";
 import Button from "./Button";
 import Dialog from "./Dialog";
 import { useEffect, useState } from "react";
@@ -9,6 +10,7 @@ import Select from "./Select";
 import "./providers.css";
 
 import type { Provider, Zone, RecordData, DNSRecord } from "./domainInventory";
+import { editableRecordTypes as supported } from "./domainInventory";
 type Input = {
   type: string;
   name: string;
@@ -18,7 +20,6 @@ type Input = {
   priority: number | null;
   data: RecordData | null;
 };
-const supported = ["A", "AAAA", "CNAME", "TXT", "MX", "NS", "CAA", "SRV"];
 const explain = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 function useLoad<T>(
@@ -229,6 +230,7 @@ export function DomainProvidersPanel({
                 setBusy(true);
                 try {
                   await invoke("provider_remove", { provider: removing.id });
+                  invalidateDomainCatalog(true);
                   setRemoving(null);
                   setRevision((n) => n + 1);
                   toast.success("Provider disconnected");
@@ -276,6 +278,7 @@ export function ConnectProvider({
               name,
               replace: provider?.id ?? null,
             });
+            invalidateDomainCatalog(true);
             toast.success("Cloudflare connected");
             done();
           } catch (e) {
