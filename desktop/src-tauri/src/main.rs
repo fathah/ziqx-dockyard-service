@@ -1467,12 +1467,13 @@ async fn terminal_authority(
 #[tauri::command]
 async fn server_update_check(
     app: tauri::AppHandle,
+    refresh_release: Option<bool>,
     c: State<'_, Control>,
 ) -> Result<updater::Preview, String> {
     let (ssh, lease) = terminal_authority(&c).await?;
     blocking_task(move || {
         lease.check()?;
-        let result = updater::check(&app, &ssh)?;
+        let result = updater::check(&app, &ssh, refresh_release.unwrap_or(false))?;
         lease.check()?;
         Ok(result)
     })

@@ -271,8 +271,8 @@ export type UpdateJob = {
   phase: string;
   error_code: string;
 };
-export const checkServerUpdate = () =>
-  invoke<ServerUpdatePreview>("server_update_check");
+export const checkServerUpdate = (refreshRelease = false) =>
+  invoke<ServerUpdatePreview>("server_update_check", { refreshRelease });
 export const applyServerUpdate = (expected: ServerUpdatePreview, report: (message: string) => void) => {
   const onProgress = new Channel<string>();
   onProgress.onmessage = report;

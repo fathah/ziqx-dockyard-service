@@ -29,7 +29,7 @@ const explain = (error: unknown) =>
 // This cache lives only for the app run. Navigation and locking retain versions;
 // a fresh app launch creates a new cache and checks again after unlocking.
 export function createServerUpdateCache(
-  inspect: () => Promise<ServerUpdatePreview>,
+  inspect: (refreshRelease: boolean) => Promise<ServerUpdatePreview>,
   install: (expected: ServerUpdatePreview, report: (message: string) => void) => Promise<string>,
   now: () => number = Date.now,
 ) {
@@ -50,14 +50,14 @@ export function createServerUpdateCache(
       state = { ...state, ...patch };
       listeners.forEach((listener) => listener());
     }
-    async function check(): Promise<ServerUpdatePreview | null> {
+    async function check(refreshRelease = false): Promise<ServerUpdatePreview | null> {
       if (pending) return pending;
       if (state.busy || installing) return null;
       const token = generation;
       set({ busy: true, error: "", attempted: true });
       // Deferring the call lets concurrent consumers share the same promise.
       pending = Promise.resolve()
-        .then(inspect)
+        .then(() => inspect(refreshRelease))
         .then((preview) => {
           if (token !== generation) return null;
           set({ preview, checkedAt: now() });

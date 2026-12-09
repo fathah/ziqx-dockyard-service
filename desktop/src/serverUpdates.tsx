@@ -25,7 +25,7 @@ function useController(entry: ServerUpdateEntry, enabled: boolean) {
   return useMemo(
     () => ({
       ...state,
-      check: () => (enabled ? entry.check() : Promise.resolve(null)),
+      check: (refreshRelease = false) => (enabled ? entry.check(refreshRelease) : Promise.resolve(null)),
       apply: (expected: api.ServerUpdatePreview) =>
         enabled ? entry.apply(expected) : Promise.resolve(false),
     }),

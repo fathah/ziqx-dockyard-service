@@ -34,7 +34,7 @@ export default function ServerUpdater({
   async function checkVersion() {
     setPasswordError("");
     setReview(null);
-    await check();
+    await check(true);
   }
   async function beginReview() {
     setPasswordError("");
@@ -86,7 +86,7 @@ export default function ServerUpdater({
           <h2>Server software</h2>
           <p className="muted">
             Checks once when the app connects. Check again to refresh the VPS
-            version and update safety checks.
+            version, the latest GitHub release, and update safety checks.
           </p>
         </div>
         <Button

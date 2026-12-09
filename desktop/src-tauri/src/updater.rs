@@ -269,10 +269,13 @@ fn manifest() -> Result<Manifest, String> {
     }
     Ok(m)
 }
-// Pin release metadata for the app run. Status checks do not transfer binaries.
+// Cache verified release metadata between explicit refreshes. Status checks do not transfer binaries.
 const RELEASES: &str = "https://api.github.com/repos/fathah/ziqx-dockyard-service/releases/latest";
 const DOWNLOADS: &str = "https://github.com/fathah/ziqx-dockyard-service/releases/download";
 static RELEASE_CACHE: Mutex<Option<Manifest>> = Mutex::new(None);
+
+// Keep both migration peers on the same helper even after a server update check.
+static MIGRATOR_CACHE: Mutex<Option<Manifest>> = Mutex::new(None);
 
 struct Candidate {
     manifest: Manifest,
@@ -281,7 +284,7 @@ struct Candidate {
 }
 
 pub(crate) fn migrator_release() -> Result<(String, String), String> {
-    let release = latest_release()?;
+    let release = cached_release(&MIGRATOR_CACHE, false, latest_release)?;
     if !valid_hash(&release.dockyard_migrator_sha256) {
         return Err("The published Dockyard release has no verified migration helper.".into());
     }
@@ -293,17 +296,18 @@ pub(crate) fn use_fixture_release(digest: &str) {
     let mut fixture = manifest().unwrap();
     fixture.source_commit = "a".repeat(40);
     fixture.dockyard_migrator_sha256 = digest.into();
-    *RELEASE_CACHE.lock().unwrap() = Some(fixture);
+    *MIGRATOR_CACHE.lock().unwrap() = Some(fixture);
 }
 
 fn cached_release(
     cache: &Mutex<Option<Manifest>>,
+    refresh: bool,
     fetch: impl FnOnce() -> Result<Manifest, String>,
 ) -> Result<Manifest, String> {
     // Keep initialization serialized across simultaneous profile checks. Failed
     // checks are not cached, allowing a deliberate retry when GitHub is back.
     let mut cached = cache.lock().map_err(|_| "Release cache unavailable")?;
-    if let Some(build) = cached.as_ref() {
+    if let Some(build) = cached.as_ref().filter(|_| !refresh) {
         return Ok(build.clone());
     }
     let build = fetch()?;
@@ -320,9 +324,9 @@ fn http(timeout_secs: u64) -> Result<reqwest::blocking::Client, String> {
         .map_err(|_| "Cannot start the download client".into())
 }
 
-/// Latest published release, verified against its SHA256SUMS. Cached per app run.
+/// Reuse the most recently verified GitHub release for reviews and installs.
 fn latest_release() -> Result<Manifest, String> {
-    cached_release(&RELEASE_CACHE, download_latest_release)
+    cached_release(&RELEASE_CACHE, false, download_latest_release)
 }
 
 fn download_latest_release() -> Result<Manifest, String> {
@@ -810,8 +814,12 @@ fn inspect(session: &Session, candidate: &Candidate) -> Result<Preview, String> 
         jobs,
     })
 }
-pub fn check(app: &AppHandle, identity: &SshIdentity) -> Result<Preview, String> {
-    let remote = latest_release();
+pub fn check(
+    app: &AppHandle,
+    identity: &SshIdentity,
+    refresh_release: bool,
+) -> Result<Preview, String> {
+    let remote = cached_release(&RELEASE_CACHE, refresh_release, download_latest_release);
     let selected = select_candidate(remote.clone(), manifest())?;
     let candidate = if selected.source == "bundled" {
         let m = &selected.manifest;
@@ -1217,15 +1225,22 @@ print('ready')
     fn release_check_is_shared_for_the_app_run_and_failures_can_retry() {
         let cache = Mutex::new(None);
         assert_eq!(
-            cached_release(&cache, || Err("GitHub is offline".into())).err(),
+            cached_release(&cache, false, || Err("GitHub is offline".into())).err(),
             Some("GitHub is offline".into())
         );
         let first =
-            cached_release(&cache, || Ok(release_fixture("0.7.33", &"a".repeat(40)))).unwrap();
+            cached_release(&cache, false, || Ok(release_fixture("0.7.33", &"a".repeat(40)))).unwrap();
         let subsequent =
-            cached_release(&cache, || panic!("must not request GitHub again")).unwrap();
+            cached_release(&cache, false, || panic!("must not request GitHub again")).unwrap();
         assert_eq!(first.source_commit, subsequent.source_commit);
         assert_eq!(first.dockyard_sha256, subsequent.dockyard_sha256);
+        let refreshed = cached_release(&cache, true, || {
+            Ok(release_fixture("0.7.34", &"b".repeat(40)))
+        })
+        .unwrap();
+        assert_eq!(refreshed.version, "0.7.34");
+        let reviewed = cached_release(&cache, false, || panic!("reuse the reviewed release")).unwrap();
+        assert_eq!(reviewed.source_commit, refreshed.source_commit);
     }
 
     #[test]
@@ -1245,7 +1260,7 @@ print('ready')
                 let start = Arc::clone(&start);
                 std::thread::spawn(move || {
                     start.wait();
-                    cached_release(&cache, || {
+                    cached_release(&cache, false, || {
                         requests.fetch_add(1, Ordering::SeqCst);
                         Ok(release_fixture("0.7.33", &"a".repeat(40)))
                     })

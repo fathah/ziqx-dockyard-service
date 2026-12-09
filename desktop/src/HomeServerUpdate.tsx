@@ -121,7 +121,7 @@ export default function HomeServerUpdate({
                 type="button"
                 className="button small"
                 disabled={busy}
-                onClick={() => void check()}
+                onClick={() => void check(true)}
               >
                 <RefreshCw size={14} />
                 {busy ? "Checking…" : "Check version"}
@@ -150,7 +150,7 @@ export default function HomeServerUpdate({
                     type="button"
                     className="button small"
                     disabled={busy}
-                    onClick={() => void check()}
+                    onClick={() => void check(true)}
                   >
                     <RefreshCw size={14} />
                     {busy ? "Checking…" : "Check again"}
