@@ -46,6 +46,9 @@ type Container struct {
 			Status string `json:"Status"`
 		} `json:"Health"`
 	} `json:"State"`
+	HostConfig struct {
+		NetworkMode string `json:"NetworkMode"`
+	} `json:"HostConfig"`
 	NetworkSettings struct {
 		Networks map[string]struct {
 			NetworkID string

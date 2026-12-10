@@ -137,6 +137,57 @@ func TestNonProductionReplacesOnlyTheSingleSlot(t *testing.T) {
 		})
 	}
 }
+
+type deployIngressDocker struct{ *fakeDocker }
+
+func (d deployIngressDocker) VerifyDeployIngress(context.Context, model.Project) bool { return true }
+
+type deployDrainRoutes struct {
+	*fakeRoutes
+	probe runtime.DrainProbe
+}
+
+func (r deployDrainRoutes) SetDeployMaintenance(ctx context.Context, _, next model.Project) (runtime.DrainProbe, error) {
+	return r.probe, r.Set(ctx, next, "")
+}
+
+func TestFullStackDeployDrainsBeforeStopping(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		observed bool
+		idle     bool
+		seconds  int
+	}{
+		{"waits for busy requests to finish", true, true, 4},
+		{"uses the full wait if requests stay busy", true, false, 1},
+		{"uses the full wait if telemetry is unavailable", false, false, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e, job, docker, routes, events := environmentFixture(t, "blue", model.Staging)
+			e.Config.DrainSeconds = tt.seconds
+			e.Docker = deployIngressDocker{docker}
+			checks := 0
+			e.Routes = deployDrainRoutes{routes, func(context.Context) (bool, bool) {
+				if !routes.switched || len(docker.stopped) != 0 {
+					t.Fatal("drain probed outside the maintenance window", *events)
+				}
+				checks++
+				return tt.idle && checks > 1, tt.observed
+			}}
+			start := time.Now()
+			e.execute(context.Background(), job)
+			elapsed := time.Since(start)
+			got, err := e.Store.Job(job.ID)
+			if err != nil || got.Status != "succeeded" || len(docker.stopped) != 1 || checks == 0 {
+				t.Fatal(got, *events, checks, err)
+			}
+			limit := time.Duration(tt.seconds) * time.Second
+			if tt.idle && (elapsed >= limit || checks < 3) || !tt.idle && elapsed < limit {
+				t.Fatal("incorrect drain duration", elapsed, checks)
+			}
+		})
+	}
+}
 func TestCandidateFailurePreservesServingRelease(t *testing.T) {
 	for _, phase := range []string{"start", "health"} {
 		t.Run(phase, func(t *testing.T) {

@@ -423,16 +423,51 @@ func (e *Engine) dns(ctx context.Context, j *model.Job, p *model.Project) error 
 	return nil
 }
 func (e *Engine) wait(ctx context.Context, j *model.Job) error {
+	return e.waitForDrain(ctx, j, nil)
+}
+
+func (e *Engine) waitForDrain(ctx context.Context, j *model.Job, probe runtime.DrainProbe) error {
 	if err := e.phase(j, "draining"); err != nil {
 		return err
 	}
-	t := time.NewTimer(time.Duration(e.Config.DrainSeconds) * time.Second)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return model.Uncertain("JOB_INTERRUPTED")
-	case <-t.C:
+	deadline, cancel := context.WithTimeout(ctx, time.Duration(e.Config.DrainSeconds)*time.Second)
+	defer cancel()
+	if probe != nil && waitForIdleBackends(deadline, probe) {
+		if e.log != nil {
+			fmt.Fprintln(e.log, "Verified zero in-flight requests on the old backends.")
+		}
 		return nil
+	}
+	<-deadline.Done()
+	if ctx.Err() != nil {
+		return model.Uncertain("JOB_INTERRUPTED")
+	}
+	return nil
+}
+
+func waitForIdleBackends(ctx context.Context, probe runtime.DrainProbe) bool {
+	// Observe a quiet interval after reload to let retiring listeners finish
+	// starting shutdown and any already accepted requests reach the proxy.
+	poll := time.NewTicker(250 * time.Millisecond)
+	defer poll.Stop()
+	var idleSince time.Time
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-poll.C:
+		}
+		idle, observed := probe(ctx)
+		if !observed {
+			return false
+		}
+		if !idle {
+			idleSince = time.Time{}
+		} else if idleSince.IsZero() {
+			idleSince = time.Now()
+		} else if time.Since(idleSince) >= 500*time.Millisecond && ctx.Err() == nil {
+			return true
+		}
 	}
 }
 func (e *Engine) stop(ctx context.Context, j *model.Job, p *model.Project) error {
@@ -470,6 +505,7 @@ func (e *Engine) deploy(ctx context.Context, j *model.Job, p *model.Project) err
 	if err := e.Routes.Ensure(ctx, *p); err != nil {
 		return err
 	}
+	previous := *p
 	// The release was prepared for these domains, web service and host port;
 	// the final route step writes the matching Caddy site.
 	if (j.Action == "deploy" || j.Action == "route_setup") && j.Input.Project != nil && p.NativeCompose() {
@@ -532,6 +568,7 @@ func (e *Engine) deploy(ctx context.Context, j *model.Job, p *model.Project) err
 		if err := e.phase(j, "maintenance_intent"); err != nil {
 			return err
 		}
+		var probe runtime.DrainProbe
 		if j.Action == "route_setup" && len(j.Input.RouteEdits) > 0 {
 			routes, ok := e.Routes.(routeImport)
 			if !ok {
@@ -542,14 +579,18 @@ func (e *Engine) deploy(ctx context.Context, j *model.Job, p *model.Project) err
 			if err := routes.ImportRoutes(ctx, j.Input.RouteEdits, maintenance); err != nil {
 				return err
 			}
-		} else if err := e.Routes.Set(ctx, *p, ""); err != nil {
-			return err
+		} else {
+			var err error
+			probe, err = e.setDeployMaintenance(ctx, j.Action, previous, *p)
+			if err != nil {
+				return err
+			}
 		}
 		p.State = "stopped"
 		if err := e.Store.Update(*j, p); err != nil {
 			return model.Uncertain("STATE_WRITE_FAILED")
 		}
-		if err := e.wait(ctx, j); err != nil {
+		if err := e.waitForDrain(ctx, j, probe); err != nil {
 			return err
 		}
 	}
@@ -659,6 +700,24 @@ func (e *Engine) deploy(ctx context.Context, j *model.Job, p *model.Project) err
 		}
 	}
 	return nil
+}
+
+func (e *Engine) setDeployMaintenance(ctx context.Context, action string, previous, next model.Project) (runtime.DrainProbe, error) {
+	routes, canProbe := e.Routes.(interface {
+		SetDeployMaintenance(context.Context, model.Project, model.Project) (runtime.DrainProbe, error)
+	})
+	docker, canVerifyIngress := e.Docker.(interface {
+		VerifyDeployIngress(context.Context, model.Project) bool
+	})
+	if action == "deploy" && canProbe && canVerifyIngress {
+		verify, cancel := context.WithTimeout(ctx, 3*time.Second)
+		covered := docker.VerifyDeployIngress(verify, previous)
+		cancel()
+		if covered {
+			return routes.SetDeployMaintenance(ctx, previous, next)
+		}
+	}
+	return nil, e.Routes.Set(ctx, next, "")
 }
 
 func (e *Engine) resolveRouteBindings(ctx context.Context, j *model.Job, p *model.Project, slot string) error {

@@ -408,7 +408,7 @@ func (c Caddy) PlanServiceRouteImport(ctx context.Context, p model.Project, doma
 		if err != nil {
 			return plan, err
 		}
-		if string(data) != string(Snippet(p, routeSlot(p))) {
+		if !matchesSnippet(p, routeSlot(p), data) {
 			return plan, model.Uncertain("STATE_DIVERGED")
 		}
 		text := string(data)

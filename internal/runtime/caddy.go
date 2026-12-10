@@ -24,6 +24,12 @@ type Caddy struct {
 }
 
 func (c Caddy) live(ctx context.Context) (any, error) {
+	var v any
+	err := c.readAdmin(ctx, "/config/", &v)
+	return v, err
+}
+
+func (c Caddy) readAdmin(ctx context.Context, path string, target any) error {
 	tr := &http.Transport{Proxy: nil, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, "unix", c.Config.CaddyAdminSocket)
 	}}
@@ -32,21 +38,17 @@ func (c Caddy) live(ctx context.Context) (any, error) {
 	if c.client != nil {
 		h = c.client
 	}
-	req, _ := http.NewRequestWithContext(ctx, "GET", "http://localhost/config/", nil)
+	req, _ := http.NewRequestWithContext(ctx, "GET", "http://localhost"+path, nil)
 	resp, e := h.Do(req)
 	if e != nil {
-		return nil, model.Uncertain("CADDY_UNAVAILABLE")
+		return model.Uncertain("CADDY_UNAVAILABLE")
 	}
 	defer resp.Body.Close()
 	b, e := io.ReadAll(io.LimitReader(resp.Body, (2<<20)+1))
-	if e != nil || len(b) > 2<<20 || resp.StatusCode != 200 {
-		return nil, model.Uncertain("CADDY_UNAVAILABLE")
+	if e != nil || len(b) > 2<<20 || resp.StatusCode != 200 || json.Unmarshal(b, target) != nil {
+		return model.Uncertain("CADDY_UNAVAILABLE")
 	}
-	var v any
-	if json.Unmarshal(b, &v) != nil {
-		return nil, model.Uncertain("CADDY_UNAVAILABLE")
-	}
-	return v, nil
+	return nil
 }
 func (c Caddy) adapted(ctx context.Context) (any, error) {
 	r, e := c.Runner.Run(ctx, c.Config.CaddyBinary, filepath.Dir(c.Config.Caddyfile), []string{"adapt", "--config", c.Config.Caddyfile, "--adapter", "caddyfile"})
@@ -77,7 +79,7 @@ func (c Caddy) Ensure(ctx context.Context, p model.Project) error {
 		}
 	}
 	b, e := os.ReadFile(filepath.Join(c.Config.CaddySites, p.ID+".caddy"))
-	if e != nil || string(b) != string(Snippet(p, routeSlot(p))) {
+	if e != nil || !matchesSnippet(p, routeSlot(p), b) {
 		return model.Uncertain("STATE_DIVERGED")
 	}
 	_, e = c.coherent(ctx)
@@ -117,7 +119,7 @@ func (c Caddy) Observe(ctx context.Context, p model.Project) (string, error) {
 		if slot == "green" && !p.ZeroDowntime {
 			continue
 		}
-		if string(b) == string(Snippet(p, slot)) {
+		if matchesSnippet(p, slot, b) {
 			return slot, nil
 		}
 	}
@@ -176,25 +178,43 @@ func (c Caddy) DomainsAvailable(ctx context.Context, domains, owned []string) er
 // Set modifies only a generated snippet. The shared worker serializes all reloads.
 // A reload result is classified against live JSON; a timeout never implies rollback.
 func (c Caddy) Set(ctx context.Context, p model.Project, slot string) error {
+	_, err := c.set(ctx, p, slot, nil)
+	return err
+}
+
+func (c Caddy) set(ctx context.Context, p model.Project, slot string, track map[string]int) (DrainProbe, error) {
 	if err := routeBindingsReady(p, slot); err != nil {
-		return err
+		return nil, err
 	}
 	if p.NativeCompose() && len(p.Domains) == 0 {
 		if _, err := os.Lstat(filepath.Join(c.Config.CaddySites, p.ID+".caddy")); os.IsNotExist(err) {
-			return nil
+			return nil, nil
 		}
 	}
 	previous, e := c.coherent(ctx)
 	if e != nil {
-		return e
+		return nil, e
+	}
+	snippet := Snippet(p, slot)
+	if len(track) > 0 && onlyTrackedBackends(previous, track) {
+		if _, observed := c.upstreamsIdle(ctx, track); observed {
+			snippet = trackedMaintenanceSnippet(p)
+		} else {
+			track = nil
+		}
+	} else {
+		track = nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	path := filepath.Join(c.Config.CaddySites, p.ID+".caddy")
 	old, readErr := os.ReadFile(path)
 	if readErr != nil && !os.IsNotExist(readErr) {
-		return model.Fail("CADDY_CONFIG_INVALID")
+		return nil, model.Fail("CADDY_CONFIG_INVALID")
 	}
-	if e = secure.Atomic(path, Snippet(p, slot), 0644); e != nil {
-		return model.Uncertain("CADDY_FILE_WRITE_FAILED")
+	if e = secure.Atomic(path, snippet, 0644); e != nil {
+		return nil, model.Uncertain("CADDY_FILE_WRITE_FAILED")
 	}
 	restore := func() error {
 		if readErr == nil {
@@ -216,9 +236,9 @@ func (c Caddy) Set(ctx context.Context, p model.Project, slot string) error {
 	}
 	if e != nil {
 		if restore() != nil {
-			return model.Uncertain("CADDY_RESTORE_FAILED")
+			return nil, model.Uncertain("CADDY_RESTORE_FAILED")
 		}
-		return model.Fail("CADDY_CONFIG_INVALID")
+		return nil, model.Fail("CADDY_CONFIG_INVALID")
 	}
 	// The include must actually incorporate the generated domain(s).
 	var patterns []string
@@ -232,9 +252,9 @@ func (c Caddy) Set(ctx context.Context, p model.Project, slot string) error {
 		}
 		if !found {
 			if restore() != nil {
-				return model.Uncertain("CADDY_RESTORE_FAILED")
+				return nil, model.Uncertain("CADDY_RESTORE_FAILED")
 			}
-			return model.Fail("CADDY_INCLUDE_MISSING")
+			return nil, model.Fail("CADDY_INCLUDE_MISSING")
 		}
 	}
 	_, reloadErr := c.Runner.Run(ctx, c.Config.CaddyBinary, filepath.Dir(c.Config.Caddyfile), []string{"reload", "--config", c.Config.Caddyfile, "--adapter", "caddyfile", "--address", "unix/" + c.Config.CaddyAdminSocket})
@@ -243,13 +263,16 @@ func (c Caddy) Set(ctx context.Context, p model.Project, slot string) error {
 	defer cancel()
 	live, e := c.live(observe)
 	if e == nil && reflect.DeepEqual(live, expected) {
-		return nil
+		if len(track) > 0 && reloadErr == nil && onlyTrackedBackends(live, track) {
+			return c.drainProbe(track, live), nil
+		}
+		return nil, nil
 	}
 	if e == nil && reflect.DeepEqual(live, previous) && reloadErr != nil {
 		if restore() != nil {
-			return model.Uncertain("CADDY_RESTORE_FAILED")
+			return nil, model.Uncertain("CADDY_RESTORE_FAILED")
 		}
-		return model.Fail("CADDY_RELOAD_REJECTED")
+		return nil, model.Fail("CADDY_RELOAD_REJECTED")
 	}
-	return model.Uncertain("ROUTE_OUTCOME_UNKNOWN")
+	return nil, model.Uncertain("ROUTE_OUTCOME_UNKNOWN")
 }
