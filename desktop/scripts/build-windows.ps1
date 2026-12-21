@@ -1,11 +1,16 @@
+#Requires -Version 7.0
 $ErrorActionPreference = 'Stop'
 Set-Location (Join-Path $PSScriptRoot '..')
 $resources = 'src-tauri/resources/ubuntu'
 $manifest = Get-Content "$resources/manifest.json" -Raw | ConvertFrom-Json
 foreach ($name in @('dockyard', 'dockyardctl')) {
-    $actual = (Get-FileHash "$resources/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
+    # A streaming .NET hash avoids dependence on PowerShell utility module availability.
+    $stream = [System.IO.File]::OpenRead((Join-Path (Get-Location).Path "$resources/$name"))
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { $actual = [Convert]::ToHexString($sha.ComputeHash($stream)).ToLowerInvariant() }
+    finally { $sha.Dispose(); $stream.Dispose() }
     $expected = $manifest."${name}_sha256"
-    if ($actual -ne $expected) { throw "Invalid Ubuntu resource: $name" }
+    if ($expected -notmatch "^[a-f0-9]{64}$" -or $actual -ne $expected) { throw "Invalid Ubuntu resource: $name" }
 }
 npm exec -- tauri icon src-tauri/icons/icon.png --output src-tauri/icons/windows-generated
 if ($LASTEXITCODE -ne 0) { throw 'Icon generation failed' }

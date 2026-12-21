@@ -12,7 +12,7 @@ Credential payloads use current-user DPAPI encryption in HKCU\Software\Ziqx\Dock
 
 Enable Actions for the fork if needed and run **Windows desktop build**. The Ubuntu job produces matching server binaries and a hash manifest. The Windows job verifies those resources, generates an ICO from the existing brand image, builds the frontend, runs Rust tests and packages an unsigned per-user NSIS installer. Download the dockyard-windows-x64 artifact and verify SHA256SUMS.txt before installation.
 
-Local prerequisites: Windows 11 x64, Node 24, Rust stable MSVC (1.88+), Visual Studio Build Tools with Desktop development with C++, Windows SDK, and WebView2. Generate the Ubuntu bundle first on a Linux/WSL environment with working Docker by running `bash desktop/scripts/package-server.sh` from the same source commit, then from the desktop directory:
+Local prerequisites: Windows 11 x64, PowerShell 7 (`pwsh`), Node 24, Rust stable MSVC (1.88+), Visual Studio Build Tools with Desktop development with C++, Windows SDK, and WebView2. Generate the Ubuntu bundle first on a Linux/WSL environment with working Docker by running `bash desktop/scripts/package-server.sh` from the same source commit, then from the desktop directory:
 
 ```powershell
 npm ci

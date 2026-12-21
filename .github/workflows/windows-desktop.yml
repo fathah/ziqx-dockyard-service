@@ -15,7 +15,6 @@ on:
   push:
     branches:
       - main
-      - feat/windows-desktop-support
 
 permissions:
   contents: read
@@ -66,7 +65,7 @@ jobs:
       - name: Install Node dependencies
         run: npm ci
       - name: Build and test Windows installer
-        run: npm run desktop:build:windows
+        run: ./scripts/build-windows.ps1
       - name: Generate installer hashes
         run: |
           $dir = 'src-tauri/target/release/bundle/nsis'
