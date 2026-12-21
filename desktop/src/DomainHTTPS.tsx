@@ -50,8 +50,8 @@ export default function DomainHTTPS({
         }
         title={
           checked
-            ? `Checked from this Mac at ${new Date(checked.checked_at * 1000).toLocaleTimeString()}. Certificate validity and HTTP response only.`
-            : "Check this domain's public certificate and HTTP response from this Mac."
+            ? `Checked from this device at ${new Date(checked.checked_at * 1000).toLocaleTimeString()}. Certificate validity and HTTP response only.`
+            : "Check this domain's public certificate and HTTP response from this device."
         }
       >
         {text}

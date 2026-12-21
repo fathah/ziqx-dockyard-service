@@ -232,7 +232,7 @@ function DomainProvidersPanel({
             Domain Providers{" "}
             <Help label="domain providers">
               Connect accounts to manage their domains and DNS. Credentials stay
-              in this Mac’s Keychain. DNS edits do not change your Caddy routes.
+              in this device’s secure credential storage. DNS edits do not change your Caddy routes.
             </Help>
           </h2>
           <Button
@@ -269,7 +269,7 @@ function DomainProvidersPanel({
               </span>
               <div>
                 <strong>{p.name}</strong>
-                <p>Cloudflare · Token saved in Keychain</p>
+                <p>Cloudflare · Token saved in secure credential storage</p>
               </div>
               <Button
                 type="button"
@@ -328,7 +328,7 @@ function DomainProvidersPanel({
           busy={busy}
         >
           <p>
-            Remove this connection from this Mac. Your domains and DNS records
+            Remove this connection from this device. Your domains and DNS records
             stay in Cloudflare.
           </p>
           <p className="muted">
@@ -444,7 +444,7 @@ export function ConnectProvider({
           <span>2</span>
           <div>
             <strong>Connect with your token</strong>
-            <p>Touch ID, then paste it into the secure macOS prompt.</p>
+            <p>device verification, then paste it into the secure macOS prompt.</p>
           </div>
         </div>
         <ErrorBox error={error} />
@@ -1197,7 +1197,7 @@ function RecordEditor({
           </Button>
           <Button type="submit" className="button primary" disabled={busy}>
             <Fingerprint size={17} />
-            {busy ? "Saving…" : "Save with Touch ID"}
+            {busy ? "Saving…" : "Save with device verification"}
           </Button>
         </div>
       </form>

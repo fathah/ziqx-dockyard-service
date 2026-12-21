@@ -333,22 +333,7 @@ pub fn inspect(app: &tauri::AppHandle, request: Request) -> Result<Plan, String>
                 .pick_file()
         })
         .ok_or("Policy selection cancelled")?;
-        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(path)
-            .map_err(|_| "Cannot read root policy")?;
-        let info = file.metadata().map_err(|_| "Cannot inspect root policy")?;
-        if !info.is_file()
-            || info.uid() != unsafe { libc::getuid() }
-            || info.mode() & 0o077 != 0
-            || info.len() > 262144
-        {
-            return Err(
-                "Policy must be your private mode-600 regular JSON file, up to 256 KiB".into(),
-            );
-        }
+        let file = crate::private_files::open(&path, true, 262144)?;
         let mut bytes = Zeroizing::new(Vec::new());
         file.take(262145)
             .read_to_end(&mut bytes)

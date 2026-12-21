@@ -40,7 +40,7 @@ type Configuration = {
   env_file_names?: string[];
   draft?: boolean;
 };
-// Compose loads without Touch ID; the server's .env is fetched separately.
+// Compose loads without device verification; the server's .env is fetched separately.
 type ComposeConfiguration = Omit<Configuration, "env_file" | "env_files"> & {
   env_file?: string;
 };
@@ -150,7 +150,7 @@ export default function ProjectConfiguration({
   const [errorDetail, setErrorDetail] = useState("");
   // The editor holds a saved draft that is not (yet) the deployed release.
   const [isDraft, setIsDraft] = useState(false);
-  // A saved release's .env stays hidden until Touch ID (2-minute reuse).
+  // A saved release's .env stays hidden until device verification (2-minute reuse).
   const [envLoaded, setEnvLoaded] = useState(!!initial);
   const composeEditor = useRef<CodeEditorHandle>(null);
   const isJson = compose.trimStart().startsWith("{");
@@ -413,7 +413,7 @@ export default function ProjectConfiguration({
     setError("");
     setErrorDetail("");
     try {
-      // Deploy needs the .env; its Touch ID also covers the deploy prompt.
+      // Deploy needs the .env; its device verification also covers the deploy prompt.
       const env = await fetchEnv();
       await execute({
         action: "deploy",
