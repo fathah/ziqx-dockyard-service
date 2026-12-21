@@ -347,8 +347,8 @@ export default function TerminalPage({
           </div>
           <div className="terminal-toolbar">
             <Help label="SSH security">
-              Connect to the enrolled VPS over pinned SSH with Touch ID. Root
-              passwords are saved in this Mac’s Keychain only after successful
+              Connect to the enrolled VPS over pinned SSH with device verification. Root
+              passwords are saved in this device’s secure credential storage only after successful
               authentication and never enter the webview. Container shells use
               the container’s configured user. The shell stays open across pages
               and closes when Dockyard locks.
@@ -370,7 +370,7 @@ export default function TerminalPage({
                 onClick={() => void connect(serviceTarget ?? undefined)}
               >
                 <Fingerprint size={17} />
-                {busy ? "Connecting…" : "Connect with Touch ID"}
+                {busy ? "Connecting…" : "Connect with device verification"}
               </Button>
             )}
           </div>

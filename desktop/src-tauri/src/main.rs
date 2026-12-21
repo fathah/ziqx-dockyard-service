@@ -1,8 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![allow(unexpected_cfgs)] // objc 0.2 macros predate rustc check-cfg.
-#[cfg(not(target_os = "macos"))]
-compile_error!("Dockyard Desktop currently requires macOS Keychain and LocalAuthentication");
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+compile_error!("Dockyard Desktop supports macOS and Windows");
+#[cfg(target_os = "macos")]
 mod native;
+#[cfg(target_os = "windows")]
+#[path = "native_windows.rs"]
+mod native;
+mod private_files;
 mod project_logos;
 mod auth_window;
 mod credential_cache;
@@ -332,7 +337,7 @@ async fn finish_setup(
             .get_webview_window("main")
             .is_some_and(|w| w.is_focused().unwrap_or(false))
     {
-        return Err("SESSION_LOCKED: Setup completed and was saved. Unlock with Touch ID".into());
+        return Err("SESSION_LOCKED: Setup completed and was saved. Unlock with device verification".into());
     }
     inner.profile = Some(p.clone());
     inner.session = Some(s);
@@ -360,7 +365,7 @@ async fn setup_install(
         native::authenticate()?;
         if native::load_optional()?.is_some() {return Err("A saved enrollment exists; resume it instead".into());}
         let mode="Compose management with full server privileges";
-        let review=format!("Install Dockyard on {}:{} (Ubuntu {})\nSSH: {}\n\n{}\nInstall missing Docker/Compose/Caddy dependencies; preserve existing Compose files.\nBack up and validate Caddy before adding its private admin socket and managed import.\nInstall a 24/7 systemd service and restricted SSH connector.\nSave generated Mac credentials in Keychain before making server changes.\nRoot password is never saved.",plan.request.server_ip,plan.request.ssh_port,plan.version,plan.host,mode);
+        let review=format!("Install Dockyard on {}:{} (Ubuntu {})\nSSH: {}\n\n{}\nInstall missing Docker/Compose/Caddy dependencies; preserve existing Compose files.\nBack up and validate Caddy before adding its private admin socket and managed import.\nInstall a 24/7 systemd service and restricted SSH connector.\nSave generated device credentials in secure credential storage before making server changes.\nRoot password is never saved.",plan.request.server_ip,plan.request.ssh_port,plan.version,plan.host,mode);
         if native::with_prompt(|| rfd::MessageDialog::new().set_title("Review Ubuntu server installation").set_description(review).set_buttons(rfd::MessageButtons::OkCancel).show())!=rfd::MessageDialogResult::Ok {return Err("Installation cancelled; no server changes made".into());}
         let (enrollment,receipt)=setup::material(&handle,&plan)?;
         let saved=Saved{enrollment,pending:None,jobs:vec![],setup:Some(receipt.clone())};
@@ -377,14 +382,11 @@ async fn setup_resume(app: tauri::AppHandle, c: State<'_, Control>) -> Result<Va
     let generation = c.generation.load(Ordering::SeqCst);
     let handle = app.clone();
     let saved = native_task(&c, move || {
-        native::authenticate()?;
-        let bytes = native::load()?;
-        let saved: Saved =
-            serde_json::from_slice(&bytes).map_err(|_| "Saved enrollment is invalid")?;
+        let saved = load_saved_for_unlock()?;
         let receipt = saved
             .setup
             .as_ref()
-            .ok_or("No unfinished setup is saved. Use Unlock with Touch ID")?;
+            .ok_or("No unfinished setup is saved. Use Unlock with device verification")?;
         let session = setup::resume_connection(&handle, receipt)?;
         setup::apply(&handle, &session, receipt, false)?;
         Ok(saved)
@@ -421,7 +423,7 @@ async fn send(s: &Session, op: &Operation) -> Result<Value, String> {
 fn signed_request(s: &Session, op: &Operation) -> Result<reqwest::RequestBuilder, String> {
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_err(|_| "Check your Mac clock")?
+        .map_err(|_| "Check your device clock")?
         .as_secs()
         .to_string();
     let signature = protocol::sign(&s.secret, &s.saved.enrollment, op, &timestamp);
@@ -571,13 +573,8 @@ async fn session_info(c: State<'_, Control>) -> Result<Value, String> {
     } else {
         None
     };
-    let known_enrollment = unlocked || inner.profile.is_some();
     drop(inner);
-    let enrolled = if known_enrollment {
-        true
-    } else {
-        native::enrollment_exists()?
-    };
+    let enrolled = unlocked || native::enrollment_exists()?;
     Ok(json!({"unlocked":unlocked,"profile":profile,"jobs":jobs,"enrolled":enrolled}))
 }
 #[tauri::command]
@@ -595,7 +592,7 @@ async fn enroll(c: State<'_, Control>) -> Result<Value, String> {
                 );
             }
         }
-        select_enrollment("Enroll this Mac · select a private Dockyard enrollment")
+        select_enrollment("Enroll this device · select a private Dockyard enrollment")
     })
     .await?;
     let s = make_session(
@@ -628,31 +625,8 @@ fn select_enrollment(title: &str) -> Result<Enrollment, String> {
             .pick_file()
     })
     .ok_or("Enrollment cancelled")?;
-    use std::{
-        io::Read,
-        os::unix::{
-            ffi::OsStrExt,
-            fs::{MetadataExt, OpenOptionsExt},
-        },
-    };
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&path)
-        .map_err(|_| "Cannot open enrollment file")?;
-    let meta = file
-        .metadata()
-        .map_err(|_| "Cannot inspect enrollment file")?;
-    if !meta.is_file()
-        || meta.uid() != unsafe { libc::geteuid() }
-        || meta.mode() & 0o077 != 0
-        || meta.len() > 128 * 1024
-        || path.as_os_str().as_bytes().contains(&0)
-    {
-        return Err(
-            "Enrollment must be a regular file owned by you, chmod 600, up to 128 KiB".into(),
-        );
-    }
+    use std::io::Read;
+    let file = private_files::open(&path, true, 128 * 1024)?;
     let mut bytes = Zeroizing::new(Vec::new());
     file.take(128 * 1024 + 1)
         .read_to_end(&mut bytes)
@@ -662,14 +636,24 @@ fn select_enrollment(title: &str) -> Result<Enrollment, String> {
     }
     serde_json::from_slice(&bytes).map_err(|_| "Invalid enrollment format".into())
 }
+const ENROLLMENT_MISSING: &str = "ENROLLMENT_MISSING";
+
+fn load_saved_for_unlock() -> Result<Saved, String> {
+    // Check only storage metadata before native verification.
+    if !native::enrollment_exists()? {
+        return Err(ENROLLMENT_MISSING.into());
+    }
+    native::authenticate()?;
+    let bytes = native::load_optional()?.ok_or(ENROLLMENT_MISSING)?;
+    serde_json::from_slice(&bytes).map_err(|_| "Saved enrollment is invalid".into())
+}
+
 #[tauri::command]
 async fn unlock(c: State<'_, Control>, stay: Option<bool>) -> Result<Value, String> {
     c.clear().await;
     let generation = c.generation.load(Ordering::SeqCst);
     let saved: Saved = native_task(&c, move || {
-        native::authenticate()?;
-        let bytes = native::load()?;
-        let saved: Saved = serde_json::from_slice(&bytes).map_err(|_| "Saved enrollment is invalid")?;
+        let saved = load_saved_for_unlock()?;
         if saved.setup.is_none() {
             let _validated_secret = Zeroizing::new(saved.enrollment.validate()?);
         }
@@ -677,9 +661,7 @@ async fn unlock(c: State<'_, Control>, stay: Option<bool>) -> Result<Value, Stri
     })
     .await?;
     if saved.setup.is_some() {
-        return Err(
-            "SETUP_INCOMPLETE: Use Resume server setup to finish the saved installation".into(),
-        );
+        return Err("SETUP_INCOMPLETE".into());
     }
     if saved.jobs.len() > 100 || saved.jobs.iter().any(|s| !protocol::token(s)) {
         return Err("Saved job history is invalid".into());
@@ -899,7 +881,7 @@ where
     }
     let mut result = send(request, op).await;
     if let (Read::Configuration { .. }, Ok(data)) = (&read, &mut result) {
-        // Compose opens freely; environment secrets need read_env (Touch ID).
+        // Compose opens freely; environment secrets need read_env (device verification).
         // Scrub before checking the generation so revoked reads clear secrets too.
         redact_configuration(data);
     }
@@ -1079,7 +1061,7 @@ where
     F: FnMut(reqwest::RequestBuilder, Operation) -> Fut,
     Fut: std::future::Future<Output = Result<Value, String>>,
 {
-    // Touch ID reuses a success from the last two minutes (auth_window).
+    // device verification reuses a success from the last two minutes (auth_window).
     let read = Read::Configuration { project };
     let op = read_op(&read)?;
     let generation = {
@@ -1401,12 +1383,12 @@ async fn import_project_file(
         session(&mut inner)?;
     }
     native_task(&c, move || {
-        use std::{io::Read, os::unix::fs::OpenOptionsExt};
+        use std::io::Read;
         let Some(path) = native::with_prompt(|| {
             let dialog = rfd::FileDialog::new();
             if dotenv {
                 dialog
-                    .set_title("Import .env (Command–Shift–. shows hidden files)")
+                    .set_title("Import .env (select your environment file)")
                     .pick_file()
             } else {
                 dialog
@@ -1417,18 +1399,7 @@ async fn import_project_file(
         }) else {
             return Ok(None);
         };
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path)
-            .map_err(|_| "Cannot open project file")?;
-        if !file
-            .metadata()
-            .map_err(|_| "Cannot inspect project file")?
-            .is_file()
-        {
-            return Err("Choose a regular text file".into());
-        }
+        let file = private_files::open(&path, false, 65536)?;
         let mut bytes = Zeroizing::new(Vec::new());
         file.take(65537)
             .read_to_end(&mut bytes)
@@ -1652,7 +1623,7 @@ async fn terminal_forget_password(c: State<'_, Control>) -> Result<(), String> {
     let (ssh, lease) = terminal_authority(&c).await?;
     native_task(&c, move || {
         native::authenticate_reason(&format!(
-            "Remove the saved root SSH password for {} from Keychain",
+            "Remove the saved root SSH password for {} from secure credential storage",
             ssh.server_ip
         ))?;
         lease.check()?;
@@ -1730,9 +1701,10 @@ fn main() {
             providers::provider_write
         ])
         .setup(move |app| {
-            tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
+            let main_window = tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
                 .on_navigation(|u| {
                     (u.scheme() == "tauri" && u.host_str() == Some("localhost"))
+                        || (cfg!(windows) && u.scheme() == "http" && u.host_str() == Some("tauri.localhost") && u.port().is_none())
                         || (cfg!(debug_assertions)
                             && u.scheme() == "http"
                             && u.host_str() == Some("127.0.0.1")
@@ -1740,6 +1712,10 @@ fn main() {
                 })
                 .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
                 .build()?;
+            #[cfg(windows)]
+            native::set_main_window(main_window.hwnd()?.0 as isize);
+            #[cfg(not(windows))]
+            let _ = main_window;
             let handle = app.handle().clone();
             let c = control.clone();
             let focus_handle = handle.clone();
@@ -1895,10 +1871,10 @@ mod transport_tests {
             .unwrap();
         runtime.block_on(async {
             let c = read_test_control().await;
-            let denied = read_env_with(&c, "demo".into(), || Err("Touch ID denied".into()), |_, _| async {
+            let denied = read_env_with(&c, "demo".into(), || Err("device verification denied".into()), |_, _| async {
                 panic!("an unauthenticated read reached the server");
             }).await;
-            assert_eq!(denied.unwrap_err(), "Touch ID denied");
+            assert_eq!(denied.unwrap_err(), "device verification denied");
             // Revoke during authentication, the initial read, or the named-file
             // opt-in. None may deliver environment values to the webview.
             for revoke_at in [Some(0), Some(1), Some(2), None] {

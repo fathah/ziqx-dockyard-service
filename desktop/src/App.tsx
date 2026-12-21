@@ -1,3 +1,5 @@
+const VERIFICATION_LABEL = /Windows/i.test(navigator.userAgent) ? "Windows Hello" : "Touch ID";
+
 import Button from "./Button";
 import { version as desktopVersion } from "../package.json";
 import useRecentProjects from "./useRecentProjects";
@@ -315,6 +317,7 @@ function LockedScreen({
   busy,
   error,
   unlock,
+  resumeSetup,
   overlay = false,
 }: {
   loading: boolean;
@@ -322,6 +325,7 @@ function LockedScreen({
   busy: boolean;
   error: string;
   unlock: (stay: boolean) => void;
+  resumeSetup?: () => void;
   overlay?: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -350,19 +354,21 @@ function LockedScreen({
         type="button"
         className="button primary lock-unlock"
         disabled={loading || busy}
-        onClick={() => unlock(stay)}
+        onClick={resumeSetup ?? (() => unlock(stay))}
         autoFocus={!loading}
       >
         <Fingerprint size={19} />
         {loading
-          ? "Checking this Mac…"
+          ? "Checking this device…"
           : busy
-            ? "Waiting for macOS…"
+            ? "Waiting for system…"
             : retry
               ? "Retry"
-              : "Unlock with Touch ID"}
+              : resumeSetup
+                ? "Resume server setup"
+                : `Unlock with ${VERIFICATION_LABEL}`}
       </Button>
-      {!retry && (
+      {!retry && !resumeSetup && (
         <label className="lock-stay">
           <input
             type="checkbox"
@@ -427,7 +433,6 @@ function App() {
       !!session.profile?.server_ip,
   );
   const [setupOpen, setSetupOpen] = useState(false);
-  const closeSetup = useCallback(() => setSetupOpen(false), []);
   const [updated, setUpdated] = useState<string>();
   const epoch = useRef(0);
   const unlocked = useRef(false);
@@ -585,10 +590,18 @@ function App() {
     const timer = setInterval(() => void refresh(), 30000);
     return () => clearInterval(timer);
   }, [preview, session.unlocked, refresh]);
+  function enrollmentMissing() {
+    loseSession();
+    setHasEnrollment(false);
+    setPage("projects");
+    setError(
+      "Set up Dockyard on your server or import an existing enrollment to connect.",
+    );
+  }
   async function authenticate(method: "enroll" | "unlock", stay = false) {
     if (!api.native) {
       setError(
-        "Install the native macOS app to enroll a server. This browser preview has no API access.",
+        "Install the native desktop app to enroll a server. This browser preview has no API access.",
       );
       return;
     }
@@ -615,14 +628,18 @@ function App() {
         );
       await refresh(s.jobs);
     } catch (e) {
-      report(e);
+      if (method === "unlock" && e === "ENROLLMENT_MISSING") {
+        enrollmentMissing();
+      } else {
+        report(e);
+      }
     } finally {
       setAuthBusy(false);
     }
   }
   async function perform(mutation: unknown) {
     if (preview)
-      throw new Error("Preview is read-only. Enroll this Mac to manage a VPS.");
+      throw new Error("Preview is read-only. Enroll this device to manage a VPS.");
     const version = epoch.current;
     let result: { job_id: string };
     try {
@@ -704,7 +721,7 @@ function App() {
       if (version === epoch.current && saved !== undefined) setPending(saved);
     }
   }
-  async function retrySessionInfo() {
+  const retrySessionInfo = useCallback(async () => {
     setAuthBusy(true);
     setError("");
     try {
@@ -715,11 +732,17 @@ function App() {
       unlocked.current = s.unlocked;
       if (s.unlocked) await refresh();
     } catch (e) {
+      setSessionLoadFailed(true);
       setError(String(e));
     } finally {
       setAuthBusy(false);
     }
-  }
+  }, [refresh]);
+  const closeSetup = useCallback(() => {
+    setSetupOpen(false);
+    // Setup can persist credentials before the session is ready to unlock.
+    if (api.native) void retrySessionInfo();
+  }, [retrySessionInfo]);
   const shownProjects = preview ? demoProjects : projects;
   const shownInventory = preview ? demoInventory : inventory;
   const shownJobs = preview ? demoJobs : jobs;
@@ -734,19 +757,53 @@ function App() {
     (shownInventory?.projects.filter((p) => !p.managed).length ?? 0);
   const busy = authBusy || loading;
   const initialWorkspaceLoading = !preview && loading && !updated;
+  const setupWizard = setupOpen && (
+    <SetupWizard
+      hasEnrollment={hasEnrollment}
+      close={closeSetup}
+      enrollmentMissing={enrollmentMissing}
+      ready={(s) => {
+        epoch.current++;
+        unlocked.current = true;
+        setSession(s);
+        setHasEnrollment(true);
+        setPreview(false);
+        setSetupOpen(false);
+        setError("");
+        setPage("projects");
+        toast.success(
+          "Dockyard is running on your VPS. Your server IP and connection are saved in secure credential storage.",
+        );
+        void refresh(s.jobs);
+      }}
+    />
+  );
+  const setupIncomplete = error === "SETUP_INCOMPLETE";
   const lockScreen = (
     <LockedScreen
       overlay={overlayLocked}
       loading={!sessionReady}
       retry={sessionLoadFailed}
       busy={authBusy}
-      error={sessionReady ? error : ""}
+      error={
+        !sessionReady
+          ? ""
+          : setupIncomplete
+            ? "Your server setup is incomplete."
+            : error
+      }
+      resumeSetup={
+        !sessionLoadFailed && setupIncomplete
+          ? () => setSetupOpen(true)
+          : undefined
+      }
       unlock={(stay) => {
         if (sessionLoadFailed) void retrySessionInfo();
         else void authenticate("unlock", stay);
       }}
     />
   );
+  if (locked && setupWizard) return setupWizard;
   if (locked && !overlayLocked) return lockScreen;
   return (
     <ServerUpdatesProvider value={serverUpdates}>
@@ -933,6 +990,7 @@ function App() {
                 <Security
                   profile={session.profile}
                   unlocked={session.unlocked && !preview}
+                  hasEnrollment={hasEnrollment}
                   native={api.native}
                   busy={authBusy}
                   authenticate={authenticate}
@@ -968,7 +1026,7 @@ function App() {
               ) : !canUse ? (
                 <Connect
                   busy={authBusy}
-                  authenticate={authenticate}
+                  importEnrollment={() => void authenticate("enroll")}
                   setup={() => setSetupOpen(true)}
                   explore={() => setPreview(true)}
                 />
@@ -1126,24 +1184,7 @@ function App() {
               report={report}
             />
           )}
-          {setupOpen && (
-            <SetupWizard
-              close={closeSetup}
-              ready={(s) => {
-                epoch.current++;
-                unlocked.current = true;
-                setSession(s);
-                setHasEnrollment(true);
-                setPreview(false);
-                setSetupOpen(false);
-                setPage("projects");
-                toast.success(
-                  "Dockyard is running on your VPS. Your server IP and connection are saved in Keychain.",
-                );
-                void refresh(s.jobs);
-              }}
-            />
-          )}
+          {setupWizard}
         </div>
       </ProjectLogoScope.Provider>
     </ServerUpdatesProvider>
@@ -1151,12 +1192,12 @@ function App() {
 }
 function Connect({
   busy,
-  authenticate,
+  importEnrollment,
   setup,
   explore,
 }: {
   busy: boolean;
-  authenticate: (m: "enroll" | "unlock") => void;
+  importEnrollment: () => void;
   setup: () => void;
   explore: () => void;
 }) {
@@ -1182,7 +1223,7 @@ function Connect({
         Connect your VPS{" "}
         <Help label="server connection">
           Set up Dockyard on an Ubuntu VPS, or import credentials for a server
-          already configured. A saved connection unlocks with Touch ID.
+          already configured. A saved connection unlocks with device verification.
         </Help>
       </h1>
       <div className="connect-actions">
@@ -1202,19 +1243,10 @@ function Connect({
           type="button"
           className="button"
           disabled={busy}
-          onClick={() => authenticate("enroll")}
+          onClick={importEnrollment}
         >
           <ShieldCheck size={17} />
-          {busy ? "Waiting for macOS…" : "Import existing enrollment"}
-        </Button>
-        <Button
-          type="button"
-          className="button"
-          disabled={busy}
-          onClick={() => authenticate("unlock")}
-        >
-          <Fingerprint size={16} />
-          Unlock with Touch ID
+          {busy ? "Waiting for system…" : "Import existing enrollment"}
         </Button>
       </div>
       <Button type="button" className="text-button" onClick={explore}>
@@ -1227,11 +1259,11 @@ function Connect({
         </span>
         <span>
           <Check size={14} />
-          macOS Keychain
+          secure credential storage
         </span>
         <span>
           <Check size={14} />
-          Touch ID required
+          {VERIFICATION_LABEL} required
         </span>
       </div>
     </div>
@@ -2459,7 +2491,7 @@ export function Jobs({
           <h1>
             Deployments{" "}
             <Help label="tracked deployments">
-              The latest operations tracked by this Mac. Paste a job ID in the
+              The latest operations tracked by this device. Paste a job ID in the
               search box to look one up.
             </Help>
           </h1>
@@ -2791,7 +2823,7 @@ function migrationCheckError(error: string) {
     return "This project is no longer in the VPS inventory. Refresh the inventory and try again.";
   }
   if (error.includes("SESSION_LOCKED")) {
-    return "Your session locked. Unlock with Touch ID, then try again.";
+    return "Your session locked. Unlock with device verification, then try again.";
   }
   return "The migration check could not reach or read the VPS service. Try again after checking the connection.";
 }
@@ -2977,7 +3009,7 @@ function MigrationReview({
               }}
             >
               <Fingerprint size={18} />
-              {busy ? "Migrating…" : "Migrate with Touch ID"}
+              {busy ? "Migrating…" : "Migrate with device verification"}
             </Button>
           ) : null}
           {(oldServer ||
@@ -3239,6 +3271,7 @@ function AuditView({
 function Security({
   profile: p,
   unlocked,
+  hasEnrollment,
   native,
   busy,
   authenticate,
@@ -3250,6 +3283,7 @@ function Security({
 }: {
   profile: Profile | null;
   unlocked: boolean;
+  hasEnrollment: boolean;
   native: boolean;
   busy: boolean;
   authenticate: (m: "enroll" | "unlock") => void;
@@ -3266,7 +3300,7 @@ function Security({
           <h1>
             Server details{" "}
             <Help label="connection security">
-              Access uses this Mac’s dedicated credentials. Revoke other client
+              Access uses this device’s dedicated credentials. Revoke other client
               keys on the VPS to limit access. A compromised Mac or copied
               credentials can impersonate a client. Production builds should be
               signed and notarized.
@@ -3296,7 +3330,7 @@ function Security({
                   <Help label="enrollment">
                     Set up a new Ubuntu VPS, or import an enrollment for an
                     existing Dockyard server. Credentials are stored in macOS
-                    Keychain. Removing local enrollment does not revoke its key
+                    secure credential storage. Removing local enrollment does not revoke its key
                     on the VPS.
                   </Help>
                 </h2>
@@ -3348,7 +3382,7 @@ function Security({
                 <Plus size={15} />
                 Import existing enrollment
               </Button>
-              {!unlocked && (
+              {native && hasEnrollment && !unlocked && (
                 <Button
                   type="button"
                   className="button"
@@ -3356,12 +3390,12 @@ function Security({
                   onClick={() => authenticate("unlock")}
                 >
                   <Fingerprint size={15} />
-                  Unlock with Touch ID
+                  Unlock with {VERIFICATION_LABEL}
                 </Button>
               )}
             </div>
             {!native && (
-              <p className="muted">Preview · use the Mac app to connect.</p>
+              <p className="muted">Preview · use the desktop app to connect.</p>
             )}
             <div className="enrollment-secondary-actions">
               {p && native && (
@@ -3398,18 +3432,18 @@ function Security({
               },
               {
                 icon: LockKeyhole,
-                title: "Touch ID & Keychain",
-                text: "Touch ID unlocks the app. It stays unlocked while active and locks after five minutes away. Sensitive changes require a fresh scan.",
+                title: "Device verification & credential storage",
+                text: "Device verification unlocks the app. It stays unlocked while active and locks after five minutes away. Sensitive changes require a fresh verification.",
               },
               {
                 icon: History,
                 title: "Safe retries",
-                text: "Exact payloads and retry IDs are saved in Keychain before submission. An unconfirmed write blocks another write until it is checked; accepted writes wait in the VPS queue.",
+                text: "Exact payloads and retry IDs are saved in secure credential storage before submission. An unconfirmed write blocks another write until it is checked; accepted writes wait in the VPS queue.",
               },
               {
                 icon: Server,
                 title: "Private connection",
-                text: "API access uses a private connection and restricted SSH tunnel. Terminal access uses a separate root SSH connection. Touch ID is requested when your last Dockyard verification is more than two minutes old.",
+                text: "API access uses a private connection and restricted SSH tunnel. Terminal access uses a separate root SSH connection. Device verification is requested when your last Dockyard verification is more than two minutes old.",
               },
             ].map((s) => (
               <div className="security-item" key={s.title}>
@@ -3439,7 +3473,7 @@ function Security({
                   ? "Use the Mac app to check server access and deployment health."
                   : !p?.server_ip
                     ? "Connect an enrolled VPS to check server access and deployment health."
-                    : "Unlock with Touch ID from the Connection tab to run server checks."}
+                    : "Unlock with device verification from the Connection tab to run server checks."}
               </p>
             </section>
           )
@@ -3455,7 +3489,7 @@ function Security({
                   ? "Use the Mac app to check for server updates."
                   : !p?.server_ip
                     ? "Connect an enrolled VPS to check for updates."
-                    : "Unlock with Touch ID from the Connection tab to check for updates."}
+                    : "Unlock with device verification from the Connection tab to check for updates."}
               </p>
             </section>
           )
@@ -3520,7 +3554,7 @@ function ServerAccess({
         [
           "Root SSH",
           report.root_ssh,
-          "Full server access for this Mac's pinned SSH connection.",
+          "Full server access for this device's pinned SSH connection.",
         ],
         [
           "Updater folder",
@@ -3580,7 +3614,7 @@ function ServerAccess({
         <span>
           Compose management{" "}
           <Help label="Compose management">
-            Allows this Mac to deploy Compose stacks with full server
+            Allows this device to deploy Compose stacks with full server
             privileges. Update the server before enabling access. Dockyard
             restarts briefly.
           </Help>
@@ -3608,7 +3642,7 @@ function ServerAccess({
               }
             }}
           >
-            Enable with Touch ID
+            Enable with device verification
           </Button>
         )}
       </div>
@@ -3650,7 +3684,7 @@ function ServerAccess({
               disabled={busy}
               onClick={() => void prepare()}
             >
-              Prepare updater access with Touch ID
+              Prepare updater access with device verification
             </Button>
           )}
           {report.update_directory === "manual_review" && (
@@ -4147,10 +4181,10 @@ function OperationModal({
                       }
                     }}
                   >
-                    <Fingerprint size={18} /> Enable access with Touch ID
+                    <Fingerprint size={18} /> Enable access with device verification
                   </Button>
                   <Help label="enable project access">
-                    Grants this Mac full Compose management on the server using
+                    Grants this device full Compose management on the server using
                     root SSH. Dockyard restarts briefly; running containers stay
                     up.
                   </Help>
@@ -4439,7 +4473,7 @@ function OperationModal({
                   Environment
                 </Button>
               ) : (
-                <span className="muted">Touch ID required</span>
+                <span className="muted">{VERIFICATION_LABEL} required</span>
               )}
               <Button
                 className={`button ${m.kind === "stop" ? "danger" : "primary"}`}

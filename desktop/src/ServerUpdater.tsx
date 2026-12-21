@@ -71,7 +71,7 @@ export default function ServerUpdater({
     setPasswordError("");
     try {
       await api.forgetRootPassword();
-      toast.success("Saved root password removed from Keychain.");
+      toast.success("Saved root password removed from secure credential storage.");
     } catch (e) {
       setPasswordError(explain(e));
     } finally {
@@ -229,7 +229,7 @@ export default function ServerUpdater({
               disabled={busy || blocked}
               onClick={() => void update()}
             >
-              {busy ? "Updating…" : "Confirm update with Touch ID"}
+              {busy ? "Updating…" : "Confirm update with device verification"}
             </Button>
             <Button
               type="button"

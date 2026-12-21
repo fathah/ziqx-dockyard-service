@@ -19,3 +19,7 @@ config.json
 /desktop/src-tauri/resources/ubuntu/*
 !/desktop/src-tauri/resources/ubuntu/manifest.json
 __pycache__/
+
+# Windows installer icon generation
+/desktop/src-tauri/icons/windows-generated/
+/desktop/src-tauri/icons/icon.ico

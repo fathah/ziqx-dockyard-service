@@ -1,0 +1,82 @@
+name: Windows desktop build
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'desktop/**'
+      - 'cmd/**'
+      - 'internal/**'
+      - 'Dockerfile.build'
+      - 'go.mod'
+      - 'go.sum'
+      - 'VERSION'
+      - '.github/workflows/windows-desktop.yml'
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  server-resources:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Build matching Ubuntu VPS bundle
+        run: bash desktop/scripts/package-server.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ubuntu-server-resources
+          path: desktop/src-tauri/resources/ubuntu/
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    needs: server-resources
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: desktop
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ubuntu-server-resources
+          path: desktop/src-tauri/resources/ubuntu
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Install Rust MSVC toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc
+          rustup default stable-x86_64-pc-windows-msvc
+          rustc --version
+      - name: Install Node dependencies
+        run: npm ci
+      - name: Build and test Windows installer
+        run: ./scripts/build-windows.ps1
+      - name: Generate installer hashes
+        run: |
+          $dir = 'src-tauri/target/release/bundle/nsis'
+          $files = @(Get-ChildItem $dir -Filter '*.exe')
+          if ($files.Count -eq 0) { throw 'No Windows installer produced' }
+          $files | ForEach-Object { '{0}  {1}' -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name } | Set-Content "$dir/SHA256SUMS.txt" -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dockyard-windows-x64
+          path: |
+            desktop/src-tauri/target/release/bundle/nsis/*.exe
+            desktop/src-tauri/target/release/bundle/nsis/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14

@@ -26,17 +26,21 @@ const stages = [
   ["caddy", "Validate and connect Caddy"],
   ["ssh", "Create a restricted SSH connection"],
   ["service", "Start Dockyard and sync production inventory"],
-  ["complete", "Verify your Mac’s secure API access"],
+  ["complete", "Verify your device’s secure API access"],
 ] as const;
 
 export default function SetupWizard({
+  hasEnrollment,
   close,
+  enrollmentMissing,
   ready,
 }: {
+  hasEnrollment: boolean;
   close: () => void;
+  enrollmentMissing: () => void;
   ready: (s: Session) => void;
 }) {
-  const [step, setStep] = useState(-1);
+  const [step, setStep] = useState(hasEnrollment ? -1 : 0);
   const [name, setName] = useState("Production VPS");
   const [ip, setIP] = useState("");
   const [port, setPort] = useState("22");
@@ -135,6 +139,10 @@ export default function SetupWizard({
         resume ? await api.resumeSetup() : await api.installServer(plan!.id),
       );
     } catch (e) {
+      if (resume && e === "ENROLLMENT_MISSING") {
+        enrollmentMissing();
+        return;
+      }
       setError(String(e));
       const advice = setupAdvice(String(e));
       if (advice?.phase && stages.some(([id]) => id === advice.phase))
@@ -172,6 +180,8 @@ export default function SetupWizard({
   }
   const current = stages.findIndex(([id]) => id === phase);
   const installedLocked = error.includes("Setup completed and was saved");
+  const showSetupOptions =
+    (step === 0 && hasEnrollment) || (step === 3 && !installedLocked);
   const advice = setupAdvice(error);
   return (
     <div className="modal-backdrop">
@@ -335,7 +345,7 @@ export default function SetupWizard({
                 Automatic enrollment
                 <Help label="automatic enrollment">
                   Certificates are generated automatically and saved in
-                  Keychain. You do not need to buy or select a certificate.
+                  secure credential storage. You do not need to buy or select a certificate.
                 </Help>
               </div>
             </>
@@ -346,7 +356,7 @@ export default function SetupWizard({
                 Server connection
                 <Help label="server verification">
                   Compare the SSH fingerprint with your VPS provider before
-                  connecting. macOS asks for the root password after
+                  connecting. Your operating system asks for the root password after
                   verification. Your IP and fingerprint are saved; the setup
                   password is not.
                 </Help>
@@ -389,7 +399,7 @@ export default function SetupWizard({
                   <strong>
                     Root password
                     <Help label="setup root password">
-                      Entered in a native macOS secure field after SSH
+                      Entered in a native desktop secure field after SSH
                       verification. Used for setup only; never saved. Terminal
                       password storage is a separate option.
                     </Help>
@@ -422,7 +432,7 @@ export default function SetupWizard({
                   Dockyard installs a 24/7 systemd service. Existing Compose
                   files are preserved. Caddy is backed up, and its routes must
                   match before reloading. The API stays private, using a
-                  restricted SSH connection protected by Touch ID.
+                  restricted SSH connection protected by device verification.
                 </Help>
               </h3>
               <dl className="setup-details">
@@ -464,7 +474,7 @@ export default function SetupWizard({
                     ? "Dockyard is installed"
                     : "Resume installation"}
                 <Help label="installation recovery">
-                  The receipt and credentials are saved in Keychain. If
+                  The receipt and credentials are saved in secure credential storage. If
                   interrupted, resume the same setup after reopening the app. No
                   setup root password is retained.
                 </Help>
@@ -473,7 +483,7 @@ export default function SetupWizard({
                 {busy
                   ? "Keep Dockyard open during installation."
                   : installedLocked
-                    ? "Close this window and unlock with Touch ID to connect to your saved server."
+                    ? "Close this window and unlock with device verification to connect to your saved server."
                     : "Resume to continue this installation."}
               </p>
               <div className="setup-progress" aria-live="polite">
@@ -512,7 +522,7 @@ export default function SetupWizard({
             className="button"
             disabled={busy}
             onClick={
-              step === 0 || (step === 3 && !busy && !installedLocked)
+              showSetupOptions
                 ? chooseSetup
                 : step === 1 || step === 2
                   ? () => {
@@ -523,7 +533,7 @@ export default function SetupWizard({
                   : dismiss
             }
           >
-            {step === 0 || (step === 3 && !busy && !installedLocked)
+            {showSetupOptions
               ? "Back to setup options"
               : step === 1 || step === 2
                 ? "Back"
@@ -555,7 +565,7 @@ export default function SetupWizard({
             >
               {busy ? (
                 <>
-                  <LoaderCircle size={16} className="spin" /> Waiting for macOS…
+                  <LoaderCircle size={16} className="spin" /> Waiting for system…
                 </>
               ) : (
                 <>
