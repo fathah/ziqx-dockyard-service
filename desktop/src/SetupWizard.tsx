@@ -30,13 +30,17 @@ const stages = [
 ] as const;
 
 export default function SetupWizard({
+  hasEnrollment,
   close,
+  enrollmentMissing,
   ready,
 }: {
+  hasEnrollment: boolean;
   close: () => void;
+  enrollmentMissing: () => void;
   ready: (s: Session) => void;
 }) {
-  const [step, setStep] = useState(-1);
+  const [step, setStep] = useState(hasEnrollment ? -1 : 0);
   const [name, setName] = useState("Production VPS");
   const [ip, setIP] = useState("");
   const [port, setPort] = useState("22");
@@ -135,6 +139,10 @@ export default function SetupWizard({
         resume ? await api.resumeSetup() : await api.installServer(plan!.id),
       );
     } catch (e) {
+      if (resume && e === "ENROLLMENT_MISSING") {
+        enrollmentMissing();
+        return;
+      }
       setError(String(e));
       const advice = setupAdvice(String(e));
       if (advice?.phase && stages.some(([id]) => id === advice.phase))
@@ -172,6 +180,8 @@ export default function SetupWizard({
   }
   const current = stages.findIndex(([id]) => id === phase);
   const installedLocked = error.includes("Setup completed and was saved");
+  const showSetupOptions =
+    (step === 0 && hasEnrollment) || (step === 3 && !installedLocked);
   const advice = setupAdvice(error);
   return (
     <div className="modal-backdrop">
@@ -512,7 +522,7 @@ export default function SetupWizard({
             className="button"
             disabled={busy}
             onClick={
-              step === 0 || (step === 3 && !busy && !installedLocked)
+              showSetupOptions
                 ? chooseSetup
                 : step === 1 || step === 2
                   ? () => {
@@ -523,7 +533,7 @@ export default function SetupWizard({
                   : dismiss
             }
           >
-            {step === 0 || (step === 3 && !busy && !installedLocked)
+            {showSetupOptions
               ? "Back to setup options"
               : step === 1 || step === 2
                 ? "Back"

@@ -317,6 +317,7 @@ function LockedScreen({
   busy,
   error,
   unlock,
+  resumeSetup,
   overlay = false,
 }: {
   loading: boolean;
@@ -324,6 +325,7 @@ function LockedScreen({
   busy: boolean;
   error: string;
   unlock: (stay: boolean) => void;
+  resumeSetup?: () => void;
   overlay?: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -352,7 +354,7 @@ function LockedScreen({
         type="button"
         className="button primary lock-unlock"
         disabled={loading || busy}
-        onClick={() => unlock(stay)}
+        onClick={resumeSetup ?? (() => unlock(stay))}
         autoFocus={!loading}
       >
         <Fingerprint size={19} />
@@ -362,9 +364,11 @@ function LockedScreen({
             ? "Waiting for system…"
             : retry
               ? "Retry"
-              : `Unlock with ${VERIFICATION_LABEL}`}
+              : resumeSetup
+                ? "Resume server setup"
+                : `Unlock with ${VERIFICATION_LABEL}`}
       </Button>
-      {!retry && (
+      {!retry && !resumeSetup && (
         <label className="lock-stay">
           <input
             type="checkbox"
@@ -429,7 +433,6 @@ function App() {
       !!session.profile?.server_ip,
   );
   const [setupOpen, setSetupOpen] = useState(false);
-  const closeSetup = useCallback(() => setSetupOpen(false), []);
   const [updated, setUpdated] = useState<string>();
   const epoch = useRef(0);
   const unlocked = useRef(false);
@@ -587,6 +590,14 @@ function App() {
     const timer = setInterval(() => void refresh(), 30000);
     return () => clearInterval(timer);
   }, [preview, session.unlocked, refresh]);
+  function enrollmentMissing() {
+    loseSession();
+    setHasEnrollment(false);
+    setPage("projects");
+    setError(
+      "Set up Dockyard on your server or import an existing enrollment to connect.",
+    );
+  }
   async function authenticate(method: "enroll" | "unlock", stay = false) {
     if (!api.native) {
       setError(
@@ -617,7 +628,11 @@ function App() {
         );
       await refresh(s.jobs);
     } catch (e) {
-      report(e);
+      if (method === "unlock" && e === "ENROLLMENT_MISSING") {
+        enrollmentMissing();
+      } else {
+        report(e);
+      }
     } finally {
       setAuthBusy(false);
     }
@@ -706,7 +721,7 @@ function App() {
       if (version === epoch.current && saved !== undefined) setPending(saved);
     }
   }
-  async function retrySessionInfo() {
+  const retrySessionInfo = useCallback(async () => {
     setAuthBusy(true);
     setError("");
     try {
@@ -717,11 +732,17 @@ function App() {
       unlocked.current = s.unlocked;
       if (s.unlocked) await refresh();
     } catch (e) {
+      setSessionLoadFailed(true);
       setError(String(e));
     } finally {
       setAuthBusy(false);
     }
-  }
+  }, [refresh]);
+  const closeSetup = useCallback(() => {
+    setSetupOpen(false);
+    // Setup can persist credentials before the session is ready to unlock.
+    if (api.native) void retrySessionInfo();
+  }, [retrySessionInfo]);
   const shownProjects = preview ? demoProjects : projects;
   const shownInventory = preview ? demoInventory : inventory;
   const shownJobs = preview ? demoJobs : jobs;
@@ -736,19 +757,53 @@ function App() {
     (shownInventory?.projects.filter((p) => !p.managed).length ?? 0);
   const busy = authBusy || loading;
   const initialWorkspaceLoading = !preview && loading && !updated;
+  const setupWizard = setupOpen && (
+    <SetupWizard
+      hasEnrollment={hasEnrollment}
+      close={closeSetup}
+      enrollmentMissing={enrollmentMissing}
+      ready={(s) => {
+        epoch.current++;
+        unlocked.current = true;
+        setSession(s);
+        setHasEnrollment(true);
+        setPreview(false);
+        setSetupOpen(false);
+        setError("");
+        setPage("projects");
+        toast.success(
+          "Dockyard is running on your VPS. Your server IP and connection are saved in secure credential storage.",
+        );
+        void refresh(s.jobs);
+      }}
+    />
+  );
+  const setupIncomplete = error === "SETUP_INCOMPLETE";
   const lockScreen = (
     <LockedScreen
       overlay={overlayLocked}
       loading={!sessionReady}
       retry={sessionLoadFailed}
       busy={authBusy}
-      error={sessionReady ? error : ""}
+      error={
+        !sessionReady
+          ? ""
+          : setupIncomplete
+            ? "Your server setup is incomplete."
+            : error
+      }
+      resumeSetup={
+        !sessionLoadFailed && setupIncomplete
+          ? () => setSetupOpen(true)
+          : undefined
+      }
       unlock={(stay) => {
         if (sessionLoadFailed) void retrySessionInfo();
         else void authenticate("unlock", stay);
       }}
     />
   );
+  if (locked && setupWizard) return setupWizard;
   if (locked && !overlayLocked) return lockScreen;
   return (
     <ServerUpdatesProvider value={serverUpdates}>
@@ -935,6 +990,7 @@ function App() {
                 <Security
                   profile={session.profile}
                   unlocked={session.unlocked && !preview}
+                  hasEnrollment={hasEnrollment}
                   native={api.native}
                   busy={authBusy}
                   authenticate={authenticate}
@@ -970,7 +1026,7 @@ function App() {
               ) : !canUse ? (
                 <Connect
                   busy={authBusy}
-                  authenticate={authenticate}
+                  importEnrollment={() => void authenticate("enroll")}
                   setup={() => setSetupOpen(true)}
                   explore={() => setPreview(true)}
                 />
@@ -1128,24 +1184,7 @@ function App() {
               report={report}
             />
           )}
-          {setupOpen && (
-            <SetupWizard
-              close={closeSetup}
-              ready={(s) => {
-                epoch.current++;
-                unlocked.current = true;
-                setSession(s);
-                setHasEnrollment(true);
-                setPreview(false);
-                setSetupOpen(false);
-                setPage("projects");
-                toast.success(
-                  "Dockyard is running on your VPS. Your server IP and connection are saved in secure credential storage.",
-                );
-                void refresh(s.jobs);
-              }}
-            />
-          )}
+          {setupWizard}
         </div>
       </ProjectLogoScope.Provider>
     </ServerUpdatesProvider>
@@ -1153,12 +1192,12 @@ function App() {
 }
 function Connect({
   busy,
-  authenticate,
+  importEnrollment,
   setup,
   explore,
 }: {
   busy: boolean;
-  authenticate: (m: "enroll" | "unlock") => void;
+  importEnrollment: () => void;
   setup: () => void;
   explore: () => void;
 }) {
@@ -1204,20 +1243,11 @@ function Connect({
           type="button"
           className="button"
           disabled={busy}
-          onClick={() => authenticate("enroll")}
+          onClick={importEnrollment}
         >
           <ShieldCheck size={17} />
           {busy ? "Waiting for system…" : "Import existing enrollment"}
         </Button>
-        <Button
-          type="button"
-          className="button"
-          disabled={busy}
-          onClick={() => authenticate("unlock")}
-        >
-          <Fingerprint size={16} />
-                  Unlock with {VERIFICATION_LABEL}
-                </Button>
       </div>
       <Button type="button" className="text-button" onClick={explore}>
         Explore the interface <ArrowRight size={14} />
@@ -3241,6 +3271,7 @@ function AuditView({
 function Security({
   profile: p,
   unlocked,
+  hasEnrollment,
   native,
   busy,
   authenticate,
@@ -3252,6 +3283,7 @@ function Security({
 }: {
   profile: Profile | null;
   unlocked: boolean;
+  hasEnrollment: boolean;
   native: boolean;
   busy: boolean;
   authenticate: (m: "enroll" | "unlock") => void;
@@ -3350,7 +3382,7 @@ function Security({
                 <Plus size={15} />
                 Import existing enrollment
               </Button>
-              {!unlocked && (
+              {native && hasEnrollment && !unlocked && (
                 <Button
                   type="button"
                   className="button"

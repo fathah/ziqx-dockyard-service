@@ -382,10 +382,7 @@ async fn setup_resume(app: tauri::AppHandle, c: State<'_, Control>) -> Result<Va
     let generation = c.generation.load(Ordering::SeqCst);
     let handle = app.clone();
     let saved = native_task(&c, move || {
-        native::authenticate()?;
-        let bytes = native::load()?;
-        let saved: Saved =
-            serde_json::from_slice(&bytes).map_err(|_| "Saved enrollment is invalid")?;
+        let saved = load_saved_for_unlock()?;
         let receipt = saved
             .setup
             .as_ref()
@@ -576,13 +573,8 @@ async fn session_info(c: State<'_, Control>) -> Result<Value, String> {
     } else {
         None
     };
-    let known_enrollment = unlocked || inner.profile.is_some();
     drop(inner);
-    let enrolled = if known_enrollment {
-        true
-    } else {
-        native::enrollment_exists()?
-    };
+    let enrolled = unlocked || native::enrollment_exists()?;
     Ok(json!({"unlocked":unlocked,"profile":profile,"jobs":jobs,"enrolled":enrolled}))
 }
 #[tauri::command]
@@ -644,14 +636,24 @@ fn select_enrollment(title: &str) -> Result<Enrollment, String> {
     }
     serde_json::from_slice(&bytes).map_err(|_| "Invalid enrollment format".into())
 }
+const ENROLLMENT_MISSING: &str = "ENROLLMENT_MISSING";
+
+fn load_saved_for_unlock() -> Result<Saved, String> {
+    // Check only storage metadata before native verification.
+    if !native::enrollment_exists()? {
+        return Err(ENROLLMENT_MISSING.into());
+    }
+    native::authenticate()?;
+    let bytes = native::load_optional()?.ok_or(ENROLLMENT_MISSING)?;
+    serde_json::from_slice(&bytes).map_err(|_| "Saved enrollment is invalid".into())
+}
+
 #[tauri::command]
 async fn unlock(c: State<'_, Control>, stay: Option<bool>) -> Result<Value, String> {
     c.clear().await;
     let generation = c.generation.load(Ordering::SeqCst);
     let saved: Saved = native_task(&c, move || {
-        native::authenticate()?;
-        let bytes = native::load()?;
-        let saved: Saved = serde_json::from_slice(&bytes).map_err(|_| "Saved enrollment is invalid")?;
+        let saved = load_saved_for_unlock()?;
         if saved.setup.is_none() {
             let _validated_secret = Zeroizing::new(saved.enrollment.validate()?);
         }
@@ -659,9 +661,7 @@ async fn unlock(c: State<'_, Control>, stay: Option<bool>) -> Result<Value, Stri
     })
     .await?;
     if saved.setup.is_some() {
-        return Err(
-            "SETUP_INCOMPLETE: Use Resume server setup to finish the saved installation".into(),
-        );
+        return Err("SETUP_INCOMPLETE".into());
     }
     if saved.jobs.len() > 100 || saved.jobs.iter().any(|s| !protocol::token(s)) {
         return Err("Saved job history is invalid".into());
