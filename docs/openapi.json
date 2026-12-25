@@ -1577,6 +1577,40 @@
         "x-required-scopes": ["deploy.read"]
       }
     },
+    "/v1/processes": {
+      "get": {
+        "operationId": "readTopProcesses",
+        "summary": "Read current CPU and memory use by process",
+        "tags": ["Projects"],
+        "description": "Requires deploy.read and all-project access. Samples Linux process counters over one second and returns up to 20 positive readings per metric, highest first. Only processes seen in both scans with the same start time qualify. Docker container names are best effort. Does not read command arguments or environment values.",
+        "parameters": [
+          { "$ref": "#/components/parameters/KeyID" },
+          { "$ref": "#/components/parameters/Timestamp" },
+          { "$ref": "#/components/parameters/Scopes" },
+          { "$ref": "#/components/parameters/Idempotency" },
+          { "$ref": "#/components/parameters/Actor" },
+          { "$ref": "#/components/parameters/RequestID" }
+        ],
+        "responses": {
+          "200": {
+            "description": "Both rankings from the same sample.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ProcessSnapshot" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Error400" },
+          "401": { "$ref": "#/components/responses/Error401" },
+          "403": { "$ref": "#/components/responses/Error403" },
+          "413": { "$ref": "#/components/responses/Error413" },
+          "429": { "$ref": "#/components/responses/Error429" },
+          "503": { "$ref": "#/components/responses/Error503" }
+        },
+        "x-required-scopes": ["deploy.read"],
+        "x-requires-all-projects": true
+      }
+    },
     "/v1/inventory": {
       "get": {
         "operationId": "readExistingInventory",
@@ -4499,6 +4533,28 @@
           }
         },
         "required": ["host_matcher", "upstreams", "project_ids"],
+        "additionalProperties": false
+      },
+      "ProcessUsage": {
+        "type": "object",
+        "properties": {
+          "pid": { "type": "integer", "minimum": 1 },
+          "name": { "type": "string", "description": "Short Linux process name (comm)." },
+          "container": { "type": "string", "description": "Docker name if identified from the process cgroup." },
+          "cpu_percent": { "type": "number", "minimum": 0, "maximum": 100, "description": "Share of total host CPU time across all cores." },
+          "memory_bytes": { "type": "integer", "minimum": 0, "description": "Resident set size in bytes, including shared pages." }
+        },
+        "required": ["pid", "name", "cpu_percent", "memory_bytes"],
+        "additionalProperties": false
+      },
+      "ProcessSnapshot": {
+        "type": "object",
+        "properties": {
+          "sampled_at": { "type": "string", "format": "date-time" },
+          "cpu": { "type": "array", "maxItems": 20, "items": { "$ref": "#/components/schemas/ProcessUsage" } },
+          "memory": { "type": "array", "maxItems": 20, "items": { "$ref": "#/components/schemas/ProcessUsage" } }
+        },
+        "required": ["sampled_at", "cpu", "memory"],
         "additionalProperties": false
       },
       "Inventory": {

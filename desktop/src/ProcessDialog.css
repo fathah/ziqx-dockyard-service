@@ -1,0 +1,208 @@
+.pd .process-dialog {
+  width: min(660px, calc(100vw - 32px));
+  max-height: calc(100dvh - 40px);
+  padding: 0;
+  border: 1px solid var(--pd-line);
+  border-radius: 15px;
+  color: var(--pd-ink);
+  box-shadow: 0 24px 90px #111a3233;
+}
+.process-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+.process-dialog::backdrop {
+  background: #10192b60;
+  backdrop-filter: blur(3px);
+}
+.process-dialog .provider-dialog-heading {
+  flex-wrap: nowrap;
+  align-items: flex-start;
+  padding: 21px 22px 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.pd .process-dialog h2 {
+  font-size: 20px;
+  letter-spacing: -0.4px;
+  margin-bottom: 3px;
+}
+.process-dialog p {
+  font-size: 12px;
+  color: var(--pd-sub);
+}
+.process-toolbar,
+.process-refresh,
+.process-dialog .pd-segments button,
+.process-dialog tbody small,
+.process-value,
+.process-dialog .process-empty {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.process-toolbar {
+  padding: 16px 22px;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.process-refresh {
+  gap: 12px;
+}
+.process-dialog .pd-segments button {
+  font-weight: 550;
+  padding: 6px 12px;
+}
+.process-scroll {
+  max-height: 440px;
+  min-height: 110px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-block: 1px solid var(--pd-rule);
+}
+.process-scroll:focus-visible {
+  outline: 2px solid var(--pd-blue);
+  outline-offset: -2px;
+}
+.process-dialog table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+}
+.process-dialog :is(th, td) {
+  padding: 10px;
+}
+.process-dialog th:first-child {
+  padding-left: 22px;
+  text-align: left;
+}
+.process-dialog :is(th, td):last-child {
+  padding-right: 22px;
+}
+.process-dialog thead th {
+  position: sticky;
+  top: 0;
+  background: #f7f8fb;
+  border-bottom: 1px solid var(--pd-rule);
+  color: var(--pd-sub);
+  font-size: 12px;
+  font-weight: 550;
+}
+.process-dialog .process-pid {
+  width: 82px;
+  color: var(--pd-sub);
+  font-size: 12px;
+}
+.process-dialog th:nth-child(3) {
+  width: 92px;
+}
+.process-dialog th:nth-child(4) {
+  width: 114px;
+}
+.process-dialog th[aria-sort] {
+  width: 30%;
+  color: var(--pd-blue);
+}
+.process-dialog thead svg {
+  margin-right: 3px;
+  vertical-align: -2px;
+}
+.process-dialog tbody th {
+  font-weight: 600;
+}
+.process-dialog tbody tr + tr > * {
+  border-top: 1px solid var(--pd-rule);
+}
+.process-dialog tbody tr:hover {
+  background: #fafbfe;
+}
+.process-dialog tbody small {
+  font-weight: 400;
+  font-size: 11px;
+  margin-top: 3px;
+  gap: 4px;
+}
+.process-dialog bdi,
+.process-dialog tbody small span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.process-dialog .process-mobile-pid {
+  display: none;
+}
+.process-value {
+  justify-content: flex-end;
+  white-space: nowrap;
+}
+.process-value.ranked {
+  font-weight: 650;
+}
+.process-bar {
+  margin-right: auto;
+  width: calc(100% - 88px);
+  border-radius: 6px;
+  height: 5px;
+  background: #edf0f5;
+}
+.process-dialog td:nth-child(3) .process-bar {
+  width: calc(100% - 64px);
+}
+.process-bar span {
+  display: block;
+  height: 100%;
+  min-width: 2px;
+  background: var(--pd-blue);
+  border-radius: inherit;
+}
+.pd .process-note {
+  padding: 13px 22px;
+}
+.pd .process-empty {
+  min-height: 180px;
+  justify-content: center;
+  padding: 22px;
+  border-block: 1px solid var(--pd-rule);
+}
+.pd .process-error {
+  margin: 0 22px 18px;
+  padding: 12px;
+  border-radius: 8px;
+  background: #fff4e6;
+  color: #834607;
+}
+@media (max-width: 600px) {
+  .process-dialog .process-pid,
+  .process-dialog .process-bar {
+    display: none;
+  }
+  .process-dialog .process-mobile-pid {
+    display: block;
+  }
+  .process-dialog :is(th, td) {
+    padding-inline: 5px;
+  }
+  .process-dialog th:nth-child(3) {
+    width: 68px;
+  }
+  .process-dialog th:nth-child(4) {
+    width: 98px;
+  }
+  .process-toolbar,
+  .process-dialog .provider-dialog-heading,
+  .pd .process-note,
+  .process-dialog th:first-child,
+  .process-dialog :is(th, td):last-child {
+    padding-inline: 14px;
+  }
+  .process-refresh {
+    justify-content: space-between;
+    flex-grow: 1;
+  }
+}

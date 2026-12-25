@@ -80,6 +80,18 @@ export type Job = {
   created_at: string;
   finished_at?: string;
 };
+export type ProcessUsage = {
+  pid: number;
+  name: string;
+  container?: string;
+  cpu_percent: number;
+  memory_bytes: number;
+};
+export type ProcessSnapshot = {
+  sampled_at: string;
+  cpu: ProcessUsage[];
+  memory: ProcessUsage[];
+};
 export type Inventory = {
   resources?: { cores: number; cpu_percent?: number; memory_bytes?: number; memory_percent: number; disk_bytes?: number; disk_percent: number };
   containers?: { running: number; restarting: number; exited: number; unhealthy: number; project_issues?: Record<string,string>; by_project: Record<string,string[]> };
@@ -151,7 +163,7 @@ export type Pending = {
   job_id?: string;
 } | null;
 export type Read =
-  | { kind: "projects" | "inventory" }
+  | { kind: "projects" | "inventory" | "processes" }
   | { kind: "port"; count?: number }
   | { kind: "migration" | "configuration"; project: string }
   | { kind: "audit"; after: number }

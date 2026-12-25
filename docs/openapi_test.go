@@ -103,14 +103,14 @@ func TestOpenAPIReferencesAndSecurity(t *testing.T) {
 			}
 		}
 	}
-	if operations != 43 {
-		t.Fatalf("expected 43 documented operations, got %d", operations)
+	if operations != 44 {
+		t.Fatalf("expected 44 documented operations, got %d", operations)
 	}
 }
 
 func TestResponseSchemasMatchModels(t *testing.T) {
 	schemas := contract(t)["components"].(map[string]any)["schemas"].(map[string]any)
-	for name, value := range map[string]any{"Project": model.Project{}, "Release": model.Release{}, "Job": model.Job{}, "ServiceInfo": model.ServiceInfo{}, "DomainInfo": model.DomainInfo{}, "Inventory": model.Inventory{}, "ExistingProject": model.ExistingProject{}, "ExistingService": model.ExistingService{}, "ExistingSite": model.ExistingSite{}} {
+	for name, value := range map[string]any{"Project": model.Project{}, "Release": model.Release{}, "Job": model.Job{}, "ServiceInfo": model.ServiceInfo{}, "DomainInfo": model.DomainInfo{}, "Inventory": model.Inventory{}, "ProcessUsage": model.ProcessUsage{}, "ProcessSnapshot": model.ProcessSnapshot{}, "ExistingProject": model.ExistingProject{}, "ExistingService": model.ExistingService{}, "ExistingSite": model.ExistingSite{}} {
 		schema := schemas[name].(map[string]any)
 		properties := schema["properties"].(map[string]any)
 		required := map[string]bool{}

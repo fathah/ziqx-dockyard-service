@@ -12,11 +12,13 @@ import ServerMigration from "./ServerMigration";
 import ServerDiagnostics from "./ServerDiagnostics";
 import ServerUpdater from "./ServerUpdater";
 import ProjectsDashboard from "./ProjectsDashboard";
+import { createProcessCache } from "./processCache";
 import { ProjectPreferences, ProjectTitle, useProjectPreferences } from "./ProjectPreferences";
 import { ServerUpdatesProvider, useServerUpdateSession } from "./serverUpdates";
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type FormEvent,
@@ -82,7 +84,7 @@ import Help from "./Help";
 import Accordion from "./Accordion";
 import Select from "./Select";
 import { flavorIdentity, projectIdentity } from "./projectNaming";
-import { demoInventory, demoJobs, demoProjects } from "./demo";
+import { demoInventory, demoJobs, demoProcesses, demoProjects } from "./demo";
 import dockyardIcon from "../src-tauri/icons/icon.png";
 import type {
   Environment,
@@ -459,6 +461,10 @@ function App() {
     : activeServer && activeServer !== "primary"
       ? `saved-server:${activeServer}`
       : `server:${session.profile?.server_ip ?? ""}`;
+  const processCache = useMemo(
+    () => createProcessCache(preview ? demoProcesses : () => api.read({ kind: "processes" })),
+    [preview, serverScope, session.unlocked],
+  );
   const { recent: recentProjects, forget: forgetRecentProjects } = useRecentProjects(serverScope, selected);
   const [projectSection, setProjectSection] = useState("overview");
   const [modal, setModal] = useState<Modal>(null);
@@ -1254,6 +1260,7 @@ function App() {
                 ) : (
                   <ProjectsDashboard
                     key={serverScope}
+                    processCache={processCache}
                     serverName={preview ? "Preview VPS" : session.profile?.name || "this VPS"}
                     account={session.profile?.server_ip ? activeServer ?? undefined : undefined}
                     enabled={!locked && !switching}

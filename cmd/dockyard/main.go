@@ -170,7 +170,7 @@ func run() error {
 	}
 	listener = api.LimitConnections(listener, 128)
 	defer listener.Close()
-	server := &http.Server{Addr: c.Listen, Handler: api.New(e, v, fp), ErrorLog: log.New(&api.TransportLog{}, "", 0), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10,
+	server := &http.Server{Addr: c.Listen, Handler: api.New(e, v, fp, scanner.Processes), ErrorLog: log.New(&api.TransportLog{}, "", 0), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10,
 		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: pool, NextProtos: []string{"http/1.1"}},
 	}
 	workerDone := make(chan error, 1)

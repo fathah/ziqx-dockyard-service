@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, type ReactNode } from "react";
+import { useLayoutEffect, useId, useRef, type ReactNode } from "react";
 import { X } from "lucide-react";
 import Button from "./Button";
 import "./providers.css";
@@ -20,7 +20,8 @@ export default function Dialog({
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const heading = useId();
-  useEffect(() => {
+  // Close before React removes the dialog so the browser restores trigger focus.
+  useLayoutEffect(() => {
     const node = ref.current;
     node?.showModal();
     return () => node?.close();

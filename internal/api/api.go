@@ -31,6 +31,8 @@ type API struct {
 	FingerprintKey   []byte
 	slots            chan struct{}
 	logSlots         chan struct{}
+	processSlots     chan struct{}
+	processes        func(context.Context) (model.ProcessSnapshot, error)
 	rateMu           sync.Mutex
 	tokens           float64
 	at               time.Time
@@ -39,8 +41,14 @@ type API struct {
 	images           imageTasks
 }
 
-func New(e *engine.Engine, v *auth.Verifier, fp []byte) *API {
-	return &API{Engine: e, Auth: v, FingerprintKey: fp, slots: make(chan struct{}, 32), logSlots: make(chan struct{}, 2), tokens: 100, at: time.Now(), images: imageTasks{tasks: map[string]imageTask{}, slots: make(chan struct{}, 2)}}
+func New(e *engine.Engine, v *auth.Verifier, fp []byte, processes func(context.Context) (model.ProcessSnapshot, error)) *API {
+	return &API{
+		Engine: e, Auth: v, FingerprintKey: fp,
+		slots: make(chan struct{}, 32), logSlots: make(chan struct{}, 2),
+		processSlots: make(chan struct{}, 2), processes: processes,
+		tokens: 100, at: time.Now(),
+		images: imageTasks{tasks: map[string]imageTask{}, slots: make(chan struct{}, 2)},
+	}
 }
 func write(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -261,6 +269,29 @@ func (a *API) read(w http.ResponseWriter, r *http.Request, p auth.Principal) {
 			return
 		}
 		write(w, 200, assessment)
+		return
+	}
+	if r.URL.Path == "/v1/processes" {
+		if !require(w, p, "deploy.read", "*") {
+			return
+		}
+		if _, err := query(r); err != nil {
+			fail(w, err, p.RequestID)
+			return
+		}
+		select {
+		case a.processSlots <- struct{}{}:
+			defer func() { <-a.processSlots }()
+		default:
+			problem(w, 429, "RATE_LIMITED", p.RequestID)
+			return
+		}
+		snapshot, err := a.processes(r.Context())
+		if err != nil {
+			problem(w, 503, "PROCESS_STATS_UNAVAILABLE", p.RequestID)
+			return
+		}
+		write(w, 200, snapshot)
 		return
 	}
 	if r.URL.Path == "/v1/inventory" {

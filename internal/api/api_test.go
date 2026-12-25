@@ -11,6 +11,7 @@ import (
 	"github.com/ziqx/ziqx-dockyard-service/internal/auth"
 	"github.com/ziqx/ziqx-dockyard-service/internal/config"
 	"github.com/ziqx/ziqx-dockyard-service/internal/engine"
+	"github.com/ziqx/ziqx-dockyard-service/internal/inventory"
 	"github.com/ziqx/ziqx-dockyard-service/internal/model"
 	"github.com/ziqx/ziqx-dockyard-service/internal/runtime"
 	"github.com/ziqx/ziqx-dockyard-service/internal/state"
@@ -76,7 +77,7 @@ func apiFixture(t *testing.T) (*API, *dockerStub, *routesStub, func(string, stri
 	}
 	d := &dockerStub{}
 	routes := &routesStub{}
-	a := New(engine.New(c, s, d, routes, nil), verifier, []byte(strings.Repeat("f", 32)))
+	a := New(engine.New(c, s, d, routes, nil), verifier, []byte(strings.Repeat("f", 32)), inventory.Scanner{}.Processes)
 	send := func(method, path, body, scopes, op string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, "https://agent"+path, strings.NewReader(body))
 		r.RequestURI = r.URL.RequestURI()

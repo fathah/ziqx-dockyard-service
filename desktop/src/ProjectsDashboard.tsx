@@ -23,9 +23,12 @@ import { previousHttpsCheck, rememberHttpsCheck } from "./projectHttpsHistory";
 import { useServerUpdates } from "./serverUpdates";
 import useProjectImageUpdates from "./useProjectImageUpdates";
 import type { Inventory, Job, Project } from "./types";
+import ProcessDialog, { type ProcessMetric } from "./ProcessDialog";
+import type { ProcessCache } from "./processCache";
 import "./ProjectsDashboard.css";
 
 type Props = {
+  processCache: ProcessCache;
   projects: Project[];
   inventory: Inventory | null;
   jobs: Job[];
@@ -59,10 +62,12 @@ function relativeTime(ms: number) {
 
 function ResourceCards({
   inventory,
+  showProcesses,
   clean,
   cleaning,
 }: {
   inventory: Inventory | null;
+  showProcesses?: (metric: ProcessMetric) => void;
   clean?: () => void;
   cleaning: boolean;
 }) {
@@ -94,7 +99,7 @@ function ResourceCards({
       detail: capacity(r?.disk_bytes),
       percent: r?.disk_bytes ? r.disk_percent : undefined,
     },
-  ];
+  ] as const;
   return (
     <section className="pd-metrics" aria-label="Server resources">
       {cards.map(({ name, icon: Icon, detail, percent }) => (
@@ -122,6 +127,18 @@ function ResourceCards({
             />
           ) : (
             <small>Reading unavailable</small>
+          )}
+          {name !== "Disk" && showProcesses && (
+            <button
+              type="button"
+              className="pd-show-processes"
+              aria-label={`View processes by ${name} usage`}
+              aria-haspopup="dialog"
+              onClick={() => showProcesses(name === "CPU" ? "cpu" : "memory")}
+            >
+              View processes
+              <ChevronRight size={13} aria-hidden="true" />
+            </button>
           )}
           {name === "Disk" && clean && (
             <button
@@ -171,6 +188,7 @@ function ResourceCards({
 
 export default function ProjectsDashboard({
   projects,
+  processCache,
   inventory,
   jobs,
   recentProjects,
@@ -199,6 +217,10 @@ export default function ProjectsDashboard({
     result: api.DomainHTTPSCheck;
   }>();
 
+  const [processMetric, setProcessMetric] = useState<ProcessMetric>();
+  useEffect(() => {
+    if (!enabled) setProcessMetric(undefined);
+  }, [enabled]);
   const [cleaning, setCleaning] = useState(false);
   const search = useRef<HTMLInputElement>(null);
   const table = useRef<HTMLElement>(null);
@@ -576,9 +598,19 @@ export default function ProjectsDashboard({
       </section>
       <ResourceCards
         inventory={inventory}
+        showProcesses={enabled ? setProcessMetric : undefined}
         clean={(preview || account) && enabled ? clean : undefined}
         cleaning={cleaning}
       />
+      {enabled && processMetric && (
+        <ProcessDialog
+          cache={processCache}
+          initialMetric={processMetric}
+          serverName={serverName}
+          preview={preview}
+          close={() => setProcessMetric(undefined)}
+        />
+      )}
       <section
         ref={table}
         className="pd-panel pd-projects"

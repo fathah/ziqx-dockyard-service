@@ -31,6 +31,22 @@ type HostResources struct {
 	DiskBytes     uint64 `json:"disk_bytes,omitempty"`
 	DiskPercent   int    `json:"disk_percent"`
 }
+
+// ProcessSnapshot is an on-demand reading, never part of the stored inventory.
+type ProcessSnapshot struct {
+	SampledAt time.Time      `json:"sampled_at"`
+	CPU       []ProcessUsage `json:"cpu"`
+	Memory    []ProcessUsage `json:"memory"`
+}
+
+type ProcessUsage struct {
+	PID         int     `json:"pid"`
+	Name        string  `json:"name"`
+	Container   string  `json:"container,omitempty"`
+	CPUPercent  float64 `json:"cpu_percent"`
+	MemoryBytes uint64  `json:"memory_bytes"`
+}
+
 type ContainerInventory struct {
 	ProjectIssues map[string]string   `json:"project_issues,omitempty"`
 	Running       int                 `json:"running"`

@@ -8,7 +8,9 @@ Desktop bundles the VPS service version recorded in [`VERSION`](../VERSION). **P
 
 Use **Services → Pull & update → Seamless updates** for a stateless frontend or API with a Compose healthcheck. Dockyard keeps its replica count, checks all replacements and switches traffic before retiring the old group. Other services keep running. An internal API without a direct domain needs the opt-in [HAProxy integration](../docs/HAPROXY_UPDATES.md). Server updates are installed separately through **Server details → Updates** and leave application containers running.
 
-The local Apple Silicon build is **Desktop 0.1.39** with **backend 0.7.55**. To open that build, run this command from the repository root.
+On **Projects**, click **CPU** or **Memory** to see up to 20 processes ranked by that resource. Switch rankings to compare the same sample, or click **Refresh** for a new one. The dialog shows each process name, PID, Docker container when available, CPU share across all cores and resident memory. It samples for one second independently of the dashboard’s five-minute inventory scan. Reopening shows the last reading while a new one loads. Locking the app or changing servers clears that in-memory cache. This view requires agent **0.7.58** or later and server-wide read access.
+
+The local Apple Silicon build is **Desktop 0.1.48** with **backend 0.7.58**. To open that build, run this command from the repository root.
 
 ```sh
 open desktop/src-tauri/target/release/bundle/macos/Dockyard.app

@@ -1,4 +1,4 @@
-import type { Inventory, Job, Project, Release } from "./types";
+import type { Inventory, Job, ProcessSnapshot, Project, Release } from "./types";
 const date = "2026-09-29T08:30:00Z";
 const release = (n: number): Release => ({
   id: `rel-preview-${n}`,
@@ -93,3 +93,22 @@ export const demoJobs: Job[] = [
     finished_at: date,
   },
 ];
+
+export async function demoProcesses(): Promise<ProcessSnapshot> {
+  await new Promise((resolve) => setTimeout(resolve, 750));
+  const rows = [
+    { pid: 8431, name: "node", container: "accounts-production-app-1", cpu_percent: 9.8, memory_bytes: 618 * 1024 ** 2 },
+    { pid: 3062, name: "postgres", container: "payments-production-db-1", cpu_percent: 5.2, memory_bytes: 2355 * 1024 ** 2 },
+    { pid: 9637, name: "node", container: "search-production-worker-1", cpu_percent: 3.6, memory_bytes: 387 * 1024 ** 2 },
+    { pid: 2317, name: "redis-server", container: "accounts-production-redis-1", cpu_percent: 1.4, memory_bytes: 1468 * 1024 ** 2 },
+    { pid: 1142, name: "dockerd", cpu_percent: 1.1, memory_bytes: 192 * 1024 ** 2 },
+    { pid: 1575, name: "caddy", cpu_percent: 0.8, memory_bytes: 71 * 1024 ** 2 },
+    { pid: 8703, name: "python", container: "notifications-staging-worker-1", cpu_percent: 0.5, memory_bytes: 294 * 1024 ** 2 },
+    { pid: 989, name: "containerd", cpu_percent: 0.3, memory_bytes: 98 * 1024 ** 2 },
+  ];
+  return {
+    sampled_at: new Date().toISOString(),
+    cpu: rows,
+    memory: [...rows].sort((a, b) => b.memory_bytes - a.memory_bytes),
+  };
+}

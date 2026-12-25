@@ -502,3 +502,37 @@
     flex-wrap: wrap;
   }
 }
+
+.pd-metric:has(.pd-show-processes) {
+  position: relative;
+}
+.pd-metric:has(.pd-show-processes):is(:hover, :focus-within) {
+  border-color: #9db5ee;
+  box-shadow: 0 2px 7px #204eaa0e;
+}
+.pd .pd-show-processes {
+  display: flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 3px;
+  min-height: 29px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: 12px;
+  font-weight: 550;
+  color: #245fe5;
+}
+.pd-show-processes::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 11px;
+}
+.pd .pd-show-processes:focus-visible {
+  outline: none;
+}
+.pd-show-processes:focus-visible::after {
+  outline: 2px solid #245fe5;
+  outline-offset: 2px;
+}

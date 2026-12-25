@@ -141,6 +141,7 @@ impl Enrollment {
 pub enum Read {
     Projects {},
     Inventory {},
+    Processes {},
     Configuration { project: String },
     Migration {
         project: String,
@@ -182,6 +183,7 @@ impl Read {
             Self::Projects {} => ("/v1/projects".into(), "deploy.read"),
             Self::Configuration { project } if id(project) => (format!("/v1/projects/{project}/configuration"), "deploy.environment"),
             Self::Inventory {} => ("/v1/inventory".into(), "deploy.read"),
+            Self::Processes {} => ("/v1/processes".into(), "deploy.read"),
             Self::Migration { project } if id(project) && project.starts_with("existing-") =>
                 (format!("/v1/inventory/{project}/migration"), "deploy.read"),
             Self::MigrationSource { project } if id(project) =>
@@ -752,6 +754,12 @@ mod tests {
         }
         .target()
         .is_err());
+    }
+    #[test]
+    fn process_snapshot_is_a_fixed_read() {
+        let read: Read = serde_json::from_str(r#"{"kind":"processes"}"#).unwrap();
+        assert_eq!(read.target().unwrap(), ("/v1/processes".into(), "deploy.read"));
+        assert!(serde_json::from_str::<Read>(r#"{"kind":"processes","pid":1}"#).is_err());
     }
     #[test]
     fn port_suggestions_preserve_legacy_target_and_bound_count() {
